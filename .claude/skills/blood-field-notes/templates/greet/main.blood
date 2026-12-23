@@ -1,0 +1,33 @@
+namespace greet
+
+/// Greets each name.
+@derive(cli.Command)
+pub struct Args {
+    @cli.Command(short: "n", help: "How many times", default: "1")
+    count: u64
+    @cli.Command(positional: true, help: "Who to greet")
+    names: Vec<str>
+}
+
+pub fn run(a: Args) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for name in a.names {
+        for _ in 0..a.count { std.sys.Stdio.write_out("hello, $name\n")? }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        run(cli.parse<Args>(std.os.args())?)?
+        0
+    } catch {
+        std.sys.IoError { .. } => 1
+        u => cli.report(u)
+    }
+}
+
+test "greets on stdout" {
+    provide { std.sys.Stdio.Capture } {
+        run(cli.parse<Args>(["-n", "2", "ana"])?)?
+        assert std.sys.Stdio.Capture.stdout_text()? == "hello, ana\nhello, ana\n"
+    }
+}

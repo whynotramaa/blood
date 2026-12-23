@@ -1,0 +1,37 @@
+namespace ledger
+
+test "sums per account" {
+    let rows = balances(parse("ann, 500\nbob,-20\n\nann,1\n")?)
+    assert render(rows) == "ann: 501\nbob: -20\n"
+}
+
+test "bad amount names its line" {
+    let r = try parse("ann,1\nbob,x\n")
+    assert r is .Err(.BadAmount(2))
+}
+
+test "reads through the file service" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/l.csv", "ann,7\n")?
+        assert load("/l.csv")? == "ann: 7\n"
+    }
+}
+
+test "json round trip" {
+    let e = Entry { account: "ann \"a\"", cents: -3 }
+    assert std.json.decode<Entry>(std.json.encode(e))? == e
+}
+
+test "totals are preserved" (seed: u64, mut t: std.Tape) {
+    let n = t.pick(20)
+    let entries: Vec<Entry> = []
+    let want: i64 = 0
+    for i in 0..n {
+        let cents = t.pick(1000).to_i64() - 500
+        want += cents
+        entries.push(Entry { account: "a${t.pick(4)}", cents })
+    }
+    let got: i64 = 0
+    for b in balances(entries) { got += b.cents }
+    assert got == want
+}

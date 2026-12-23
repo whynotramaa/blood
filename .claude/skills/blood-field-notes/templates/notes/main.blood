@@ -1,0 +1,60 @@
+namespace notes
+
+const SCHEMA: str = "CREATE TABLE IF NOT EXISTS notes(id INTEGER PRIMARY KEY, body TEXT NOT NULL)"
+
+@derive(std.Json, sql.Row, Eq, Show)
+pub struct Note { pub id: i64, pub body: str }
+
+@derive(std.Json)
+pub struct NewNote { pub body: str }
+
+@derive(Copy, Eq, Show)
+pub struct StoreFailed {}
+
+impl http.Status for StoreFailed {
+    fn status(_e: Self) -> u16 { 503 }
+}
+
+@derive(http.Api)
+pub service Notes {
+    @http.get(path: "/notes")
+    fn list() -> Vec<Note> fails { StoreFailed }
+
+    @http.get(path: "/notes/{id}")
+    fn get(id: i64) -> Note fails { NotFound, StoreFailed }
+
+    @http.post(path: "/notes", status: 201)
+    @http.body(note)
+    fn add(note: NewNote) -> Note fails { StoreFailed }
+}
+
+pub layer Notes.Sql: Notes needs { sql.Db } {
+    fn list() -> Vec<Note> fails { StoreFailed } {
+        sql"SELECT id, body FROM notes ORDER BY id".query_as<Note>() catch { _ => fail StoreFailed {} }
+    }
+
+    fn get(id: i64) -> Note fails { NotFound, StoreFailed } {
+        sql"SELECT id, body FROM notes WHERE id = $id".query_one<Note>() catch {
+            sql.Error.NotFound => fail NotFound {}
+            _ => fail StoreFailed {}
+        }
+    }
+
+    fn add(note: NewNote) -> Note fails { StoreFailed } {
+        sql"INSERT INTO notes(body) VALUES(${note.body}) RETURNING id, body".returning_one<Note>() catch {
+            _ => fail StoreFailed {}
+        }
+    }
+}
+
+pub fn migrate() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(SCHEMA)?
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict, sql.Error } {
+    provide { std.sys.Host, sql.sqlite.Open("notes.db", .{}), Notes.Sql, Notes.App } {
+        migrate()?
+        std.sys.Stdio.eprintln("http://localhost:8080/notes")
+        http.serve(8080)?
+    }
+}

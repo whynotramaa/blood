@@ -1,0 +1,67 @@
+namespace ledger
+
+@derive(std.Json, Eq, Show)
+pub struct Entry { pub account: str, pub cents: i64 }
+
+pub struct Balance { pub account: str, pub cents: i64 }
+
+@derive(Copy, Eq, Show)
+pub enum Error {
+    BadLine { line: u64 }
+    BadAmount { line: u64 }
+}
+
+pub fn parse(text: str) -> Vec<Entry> fails { Error } {
+    let out: Vec<Entry> = []
+    let line: u64 = 0
+    for raw in text.lines() {
+        line += 1
+        let row = raw.trim()
+        if row.is_empty() { continue }
+        let kv = row.split_once(",") catch { NotFound {} => fail Error.BadLine { line } }
+        let cents = std.num.parse_i64(kv.after.trim()) catch { _ => fail Error.BadAmount { line } }
+        out.push(Entry { account: kv.before.trim(), cents })
+    }
+    out
+}
+
+pub fn balances(entries: Vec<Entry>) -> Vec<Balance> {
+    let totals: Map<str, i64> = Map.new()
+    for e in entries {
+        let old = totals.get_cloned(e.account) ?? 0
+        totals.insert(e.account.clone(), old + e.cents)
+    }
+    let out: Vec<Balance> = []
+    totals.for_each { k, v => out.push(Balance { account: k.clone(), cents: v }) }
+    out.sort_by { a, b => a.account.cmp(b.account) }
+    out
+}
+
+pub fn render(rows: Vec<Balance>) -> str {
+    let out = ""
+    for r in rows { out.push("${r.account}: ${r.cents}\n") }
+    out
+}
+
+pub fn load(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, Error } {
+    render(balances(parse(std.sys.Fs.read_text(path)?)?))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 {
+            std.sys.Stdio.eprintln("usage: ledger FILE")
+            return 2
+        }
+        try {
+            std.sys.Stdio.write_out(load(args[0])?)?
+            0
+        } catch {
+            std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("ledger: $path: $kind"); 1 }
+            std.Malformed { at } => { std.sys.Stdio.eprintln("ledger: not utf-8 at $at"); 1 }
+            Error.BadLine { line } => { std.sys.Stdio.eprintln("ledger: line $line: expected NAME,CENTS"); 1 }
+            Error.BadAmount { line } => { std.sys.Stdio.eprintln("ledger: line $line: bad amount"); 1 }
+        }
+    }
+}

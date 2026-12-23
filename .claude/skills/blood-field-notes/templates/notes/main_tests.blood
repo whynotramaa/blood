@@ -1,0 +1,12 @@
+namespace notes
+
+test "a note survives a round trip" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory, Notes.Sql, Notes.App, http.Call.Loopback } {
+        migrate()?
+        let api = Notes.Client { base: "http://local" }
+        let made = api.add(NewNote { body: "it's \"milk\"" })?
+        assert api.get(made.id)? == made
+        assert api.list()?.len() == 1
+        assert http.call(.Get, "/notes/99").status == 404
+    }
+}
