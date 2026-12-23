@@ -1,0 +1,39 @@
+namespace pokhara
+
+test "the summit of Machapuchare lands where the map says" {
+    let (lon, lat) = utm44_to_lonlat(788687.2787534257, 3155584.454959152)
+    assert std.f64.abs(lon - 83.949) < 1.0e-7
+    assert std.f64.abs(lat - 28.495) < 1.0e-7
+}
+
+test "files that are not tiled TIFFs are refused" {
+    let junk = std.bytes.of_str("this is not a survey file at all")
+    let refused = try { let _ = Tiff.open(junk)?; false } catch { TiffError.Malformed { .. } => true }
+    assert refused
+}
+
+test "low sun is redder than high sun and the zenith is blue" {
+    let low = Sky.new(116.0, 3.0, 1.0, 800.0)
+    let high = Sky.new(116.0, 50.0, 1.0, 800.0)
+    let a = low.sunlight(800.0)
+    let b = high.sunlight(800.0)
+    assert a.x / a.z > 2.0 * (b.x / b.z)
+    let up = high.radiance(v3(0.0, 1.0, 0.0))
+    assert up.z > up.x
+}
+
+test "the camera cuts once and moves smoothly inside each shot" {
+    for f in 1..FRAMES {
+        let a = lens_at((f - 1).to_f32())
+        let b = lens_at(f.to_f32())
+        let step = a.eye.distance(b.eye)
+        assert if f == CUT { step > 1000.0 } else { step < 15.0 }
+    }
+}
+
+test "the boat meets a ray through its middle and misses one above it" {
+    let b = boat_at(1.0)
+    let from = b.at.add(v3(0.0, 0.1, 30.0))
+    assert b.hit(from, v3(0.0, 0.0, -1.0), 100.0).found
+    assert !b.hit(from.add(v3(0.0, 4.0, 0.0)), v3(0.0, 0.0, -1.0), 100.0).found
+}

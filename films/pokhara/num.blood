@@ -1,0 +1,108 @@
+namespace pokhara
+
+pub const PI: f32 = 3.14159265
+
+@inline(always) @overflow(wrap)
+pub fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3 { x, y, z } }
+
+@inline(always) @overflow(wrap)
+pub fn sat(x: f32) -> f32 { if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x } }
+
+@inline(always) @overflow(wrap)
+pub fn mix(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+@inline(always) @overflow(wrap)
+pub fn hi(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+@inline(always) @overflow(wrap)
+pub fn lo(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+@inline(always) @overflow(wrap)
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = sat((x - a) / (b - a))
+    t * t * (3.0 - 2.0 * t)
+}
+
+@inline(always) @overflow(wrap)
+pub fn unit(a: math.Vec3) -> math.Vec3 { a.scale(1.0 / std.f32.sqrt(a.dot(a) + 1.0e-20)) }
+
+@inline(always) @overflow(wrap)
+pub fn exp3(a: math.Vec3) -> math.Vec3 { v3(std.f32.exp(a.x), std.f32.exp(a.y), std.f32.exp(a.z)) }
+
+@inline(always) @overflow(wrap)
+pub fn hash3(x: i32, y: i32, z: i32) -> u32 {
+    let h = x.to_u32() * 0x9e37_79b1u32 ^ y.to_u32() * 0x85eb_ca77u32 ^ z.to_u32() * 0xc2b2_ae3du32
+    let a = (h ^ (h >> 15u32)) * 0x2c1b_3c6du32
+    let b = (a ^ (a >> 12u32)) * 0x297a_2d39u32
+    b ^ (b >> 15u32)
+}
+
+@inline(always) @overflow(wrap)
+pub fn u01(h: u32) -> f32 { (h >> 8u32).to_f32() * (1.0 / 16777216.0) }
+
+@inline(always) @overflow(wrap)
+pub fn next(mut s: u32) -> f32 {
+    s = s * 747796405u32 + 2891336453u32
+    let w = ((s >> ((s >> 28u32) + 4u32)) ^ s) * 277803737u32
+    u01((w >> 22u32) ^ w)
+}
+
+@inline(always) @overflow(wrap)
+pub fn cell(x: f32) -> (i32, f32) {
+    let t = x.to_i32()
+    let i = if x < t.to_f32() { t - 1 } else { t }
+    (i, x - i.to_f32())
+}
+
+@inline(always) @overflow(wrap)
+pub fn noise2(x: f32, z: f32, seed: i32) -> f32 {
+    let (i, fx) = cell(x)
+    let (j, fz) = cell(z)
+    let ux = fx * fx * (3.0 - 2.0 * fx)
+    let uz = fz * fz * (3.0 - 2.0 * fz)
+    let a = u01(hash3(i, j, seed))
+    let b = u01(hash3(i + 1, j, seed))
+    let c = u01(hash3(i, j + 1, seed))
+    let d = u01(hash3(i + 1, j + 1, seed))
+    mix(mix(a, b, ux), mix(c, d, ux), uz) * 2.0 - 1.0
+}
+
+pub fn fbm2(x: f32, z: f32, octaves: u32, seed: i32) -> f32 {
+    let sum: f32 = 0.0
+    let amp: f32 = 0.5
+    let px = x
+    let pz = z
+    for k in 0..octaves {
+        sum += amp * noise2(px, pz, seed + k.to_i32())
+        let qx = (px * 0.8 - pz * 0.6) * 2.03
+        pz = (px * 0.6 + pz * 0.8) * 2.03
+        px = qx
+        amp *= 0.5
+    }
+    sum
+}
+
+pub fn filled<T: std.Clone>(x: T, n: u64) -> Vec<T> {
+    let v = Vec.with_capacity<T>(n)
+    for _ in 0..n { v.push(x.clone()) }
+    v
+}
+
+@inline(always) @overflow(wrap)
+priv fn slope_dot(h: u32, x: f32, z: f32) -> f32 {
+    let gx = ((h & 0xffffu32).to_f32() - 32767.5) * (1.0 / 32767.5)
+    let gz = ((h >> 16u32).to_f32() - 32767.5) * (1.0 / 32767.5)
+    gx * x + gz * z
+}
+
+pub fn grad2(x: f32, z: f32, seed: i32) -> f32 {
+    let (i, fx) = cell(x)
+    let (j, fz) = cell(z)
+    let ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
+    let uz = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0)
+    let a = slope_dot(hash3(i, j, seed), fx, fz)
+    let b = slope_dot(hash3(i + 1, j, seed), fx - 1.0, fz)
+    let c = slope_dot(hash3(i, j + 1, seed), fx, fz - 1.0)
+    let d = slope_dot(hash3(i + 1, j + 1, seed), fx - 1.0, fz - 1.0)
+    mix(mix(a, b, ux), mix(c, d, ux), uz) * 1.7
+}

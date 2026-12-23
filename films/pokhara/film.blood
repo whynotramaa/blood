@@ -1,0 +1,106 @@
+namespace pokhara
+
+pub const WIDTH: u64 = 1920
+pub const HEIGHT: u64 = 804
+pub const FPS: u64 = 24
+pub const FRAMES: u64 = 240
+pub const CUT: u64 = 114
+
+pub struct Lens { eye: math.Vec3, look: math.Vec3, fov: f32, roll: f32 }
+
+priv fn sway(t: f32, seed: i32) -> f32 { fbm2(t * 0.45, 0.5, 3, seed) }
+
+pub fn lens_at(frame: f32) -> Lens {
+    let t = frame / FPS.to_f32()
+    if frame < CUT.to_f32() {
+        let u = t / (CUT.to_f32() / FPS.to_f32())
+        let eye = v3(25968.0 - 9.0 * u, LAKE_Y + 1.5 + 1.5 * u * u, 52358.0 - 42.0 * u)
+        let aim = v3(23000.0 + 60.0 * sway(t, 11), LAKE_Y + 2350.0 + 120.0 * u + 40.0 * sway(t, 12), 20080.0)
+        return Lens { eye, look: aim, fov: 31.0 - 1.0 * u, roll: 0.0025 * sway(t, 13) }
+    }
+    let s = t - CUT.to_f32() / FPS.to_f32()
+    let u = s / ((FRAMES - CUT).to_f32() / FPS.to_f32())
+    let eye = v3(23750.0 - 700.0 * u, 4560.0 + 50.0 * u, 35900.0 - 1300.0 * u)
+    let aim = v3(23050.0 + 25.0 * sway(s, 21), 5080.0 + 40.0 * u + 20.0 * sway(s, 22), 20080.0)
+    Lens { eye, look: aim, fov: 34.0 - 1.4 * u, roll: 0.002 * sway(s, 23) }
+}
+
+pub fn shot_for(frame: u64) -> Shot {
+    if frame < CUT {
+        return Shot {
+            sky: Sky.new(116.0, 4.2, 1.5, 800.0)
+            mist: Mist { top: 810.0, vary: 24.0, scale: 420.0, soft: 34.0, sigma: 0.0034, cover: 1.08, grain: 0.30, reach: 9000.0 }
+            mist_steps: 34
+            exposure: 2.6
+            boat: true
+        }
+    }
+    Shot {
+        sky: Sky.new(117.0, 4.6, 1.0, 3600.0)
+        mist: Mist { top: 3900.0, vary: 330.0, scale: 2600.0, soft: 330.0, sigma: 0.020, cover: 0.50, grain: 0.40, reach: 40000.0 }
+        mist_steps: 52
+        exposure: 1.65
+        boat: false
+    }
+}
+
+@inline(always)
+priv fn aim(l: Lens, x: f32, y: f32, w: f32, ht: f32) -> math.Vec3 {
+    let f = unit(l.look.sub(l.eye))
+    let side = unit(f.cross(v3(l.roll, 1.0, 0.0)))
+    let up = side.cross(f)
+    let z = std.f32.tan(l.fov * PI / 360.0) * 2.0 / w
+    unit(f.add(side.scale((x - w * 0.5) * z)).add(up.scale((ht * 0.5 - y) * z)))
+}
+
+/// Coarse depth, so full-resolution rays can skip most of the empty air.
+priv fn scout(s: Stage, frame: f32, w: u64, h: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let depth: Vec<f32> = filled(0.0, w * h)
+    let l = lens_at(frame)
+    std.tasks.par_for_chunks_mut<f32>(mut depth.view_of_mut(), w, { y: u64, mut row: [f32] => {
+        for x in 0..w {
+            let d = aim(l, x.to_f32() + 0.5, y.to_f32() + 0.5, w.to_f32(), h.to_f32())
+            let hit = trace(s.world, l.eye, d, 0.4, 0.5)
+            row[x] = if hit.found { hit.t } else { 90000.0 }
+        }
+    } })
+    let near = Vec.with_capacity<f32>(w * h)
+    for y in 0..h {
+        for x in 0..w {
+            let m: f32 = 90000.0
+            for j in y.saturating_sub(1)..std.num.min(y + 2, h) {
+                for i in x.saturating_sub(1)..std.num.min(x + 2, w) { m = lo(m, depth[j * w + i]) }
+            }
+            near.push(m * 0.86)
+        }
+    }
+    near
+}
+
+@overflow(wrap)
+pub fn render(s: Stage, h: Shot, frame: u64, w: u64, ht: u64, spp: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out: Vec<f32> = filled(0.0, w * ht * 3)
+    let cw = w / 4
+    let ch = ht / 4
+    let near = scout(s, frame.to_f32() + 0.25, cw, ch)
+    std.tasks.par_for_chunks_mut<f32>(mut out.view_of_mut(), w * 3, { y: u64, mut row: [f32] => {
+        for x in 0..w {
+            let rng = hash3(x.to_i32(), y.to_i32(), frame.to_i32() * 7919)
+            let sum = v3(0.0, 0.0, 0.0)
+            let start = near[std.num.min(y / 4, ch - 1) * cw + std.num.min(x / 4, cw - 1)]
+            for i in 0..spp {
+                let shutter = (i.to_f32() + next(mut rng)) / spp.to_f32() * 0.5
+                let l = lens_at(frame.to_f32() + shutter)
+                let time = (frame.to_f32() + shutter) / FPS.to_f32()
+                let px = x.to_f32() + next(mut rng) + next(mut rng) - 0.5
+                let py = y.to_f32() + next(mut rng) + next(mut rng) - 0.5
+                let c = radiance(s, h, l.eye, aim(l, px, py, w.to_f32(), ht.to_f32()), start, time, mut rng)
+                sum = sum.add(v3(lo(c.x, 6.0), lo(c.y, 6.0), lo(c.z, 6.0)))
+            }
+            row[x * 3] = sum.x / spp.to_f32()
+            row[x * 3 + 1] = sum.y / spp.to_f32()
+            row[x * 3 + 2] = sum.z / spp.to_f32()
+        }
+    } })
+    out
+}

@@ -1,0 +1,9 @@
+Package {
+    name: "pokhara"
+    version: "0.1.0"
+    entry: "pokhara.main"
+    deps: [
+        Dep { name: "math", source: .Blood }
+        Dep { name: "audio", source: .Blood, caps: [.Fs] }
+    ]
+}

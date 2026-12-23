@@ -1,0 +1,110 @@
+/// Reads the tiled, deflated GeoTIFFs that Copernicus and Sentinel-2 publish.
+namespace pokhara
+
+pub enum TiffError { Malformed { why: str } }
+
+pub struct Tiff {
+    width: u64
+    height: u64
+    tile_w: u64
+    tile_h: u64
+    bytes_per: u64
+    predictor: u64
+    offsets: Vec<u64>
+    counts: Vec<u64>
+}
+
+@inline(always)
+priv fn le(b: [u8], at: u64, n: u64) -> u64 {
+    let v: u64 = 0
+    for i in 0..n { v = v | (b[at + i].to_u64() << (8 * i)) }
+    v
+}
+
+priv fn values(b: [u8], entry: u64) -> Vec<u64> fails { TiffError } {
+    let kind = le(b, entry + 2, 2)
+    let n = le(b, entry + 4, 4)
+    let size: u64 = match kind { 3 => 2, 4 => 4, _ => fail TiffError.Malformed { why: "unexpected field type $kind" } }
+    let at = if n * size <= 4 { entry + 8 } else { le(b, entry + 8, 4) }
+    let out = Vec.with_capacity<u64>(n)
+    for i in 0..n { out.push(le(b, at + i * size, size)) }
+    out
+}
+
+pub fn Tiff.open(b: [u8]) -> Tiff fails { TiffError } {
+    if b.len() < 16 || b[0] != 0x49 || le(b, 2, 2) != 42 { fail TiffError.Malformed { why: "not a little-endian TIFF" } }
+    let dir = le(b, 4, 4)
+    let t = Tiff { width: 0, height: 0, tile_w: 0, tile_h: 0, bytes_per: 0, predictor: 1, offsets: [], counts: [] }
+    for i in 0..le(b, dir, 2) {
+        let e = dir + 2 + i * 12
+        match le(b, e, 2) {
+            256 => t.width = values(b, e)?[0]
+            257 => t.height = values(b, e)?[0]
+            258 => t.bytes_per = values(b, e)?[0] / 8
+            259 => {
+                let c = values(b, e)?[0]
+                if c != 8 && c != 32946 { fail TiffError.Malformed { why: "compression $c is not deflate" } }
+            }
+            317 => t.predictor = values(b, e)?[0]
+            322 => t.tile_w = values(b, e)?[0]
+            323 => t.tile_h = values(b, e)?[0]
+            324 => t.offsets = values(b, e)?
+            325 => t.counts = values(b, e)?
+            _ => ()
+        }
+    }
+    if t.tile_w == 0 || t.tile_h == 0 { fail TiffError.Malformed { why: "not tiled" } }
+    t
+}
+
+/// Undoes the row predictor in place, leaving little-endian samples.
+@overflow(wrap)
+priv fn unpredict(t: Tiff, mut raw: [u8]) {
+    let row = t.tile_w * t.bytes_per
+    let tmp: Vec<u8> = filled(0u8, row)
+    for r in 0..t.tile_h {
+        let at = r * row
+        if t.predictor == 2 {
+            let prev: u32 = 0
+            for c in 0..t.tile_w {
+                let v = (raw[at + c * 2].to_u32() | (raw[at + c * 2 + 1].to_u32() << 8u32)) + prev
+                prev = v & 0xffffu32
+                raw[at + c * 2] = prev.to_u8()
+                raw[at + c * 2 + 1] = (prev >> 8u32).to_u8()
+            }
+        } else if t.predictor == 3 {
+            for c in 1..row { raw[at + c] = raw[at + c] + raw[at + c - 1] }
+            for c in 0..row { tmp[c] = raw[at + c] }
+            for c in 0..t.tile_w {
+                for k in 0u64..4 { raw[at + c * 4 + 3 - k] = tmp[c + k * t.tile_w] }
+            }
+        }
+    }
+}
+
+/// Decodes the window at (`x0`, `y0`) as raw sample bits.
+pub fn Tiff.window(t: Tiff, b: [u8], x0: u64, y0: u64, w: u64, h: u64) -> Vec<u32> fails { TiffError } {
+    let out: Vec<u32> = filled(0u32, w * h)
+    let across = (t.width + t.tile_w - 1) / t.tile_w
+    for ty in y0 / t.tile_h..(y0 + h - 1) / t.tile_h + 1 {
+        for tx in x0 / t.tile_w..(x0 + w - 1) / t.tile_w + 1 {
+            let i = ty * across + tx
+            if t.counts[i] == 0 { continue }
+            let src = b[t.offsets[i]..t.offsets[i] + t.counts[i]]
+            let raw = std.compress.deflate.inflate_zlib(src, .{ max_out: t.tile_w * t.tile_h * t.bytes_per, max_blocks: std.u64.MAX }) catch {
+                _ => fail TiffError.Malformed { why: "tile $i does not inflate" }
+            }
+            unpredict(t, mut raw)
+            for r in 0..t.tile_h {
+                let y = ty * t.tile_h + r
+                if y < y0 || y >= y0 + h { continue }
+                for c in 0..t.tile_w {
+                    let x = tx * t.tile_w + c
+                    if x < x0 || x >= x0 + w { continue }
+                    out[(y - y0) * w + x - x0] = le(raw, (r * t.tile_w + c) * t.bytes_per, t.bytes_per).to_u32()
+                }
+            }
+        }
+    }
+    out
+}

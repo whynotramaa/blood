@@ -1,0 +1,186 @@
+/// Volumetric mist and cloud, lit through the terrain's own shadow.
+namespace pokhara
+
+priv const N: u64 = 128
+
+@derive(Copy)
+pub struct Mist {
+    pub top: f32
+    pub vary: f32
+    pub scale: f32
+    pub soft: f32
+    pub sigma: f32
+    pub cover: f32
+    pub grain: f32
+    pub reach: f32
+}
+
+pub struct Volume { cells: Vec<f32> }
+
+@inline(always) @overflow(wrap)
+priv fn wrap(i: i32, n: i32) -> i32 { let m = i % n; if m < 0 { m + n } else { m } }
+
+priv fn worley(x: f32, y: f32, z: f32, n: i32, seed: i32) -> f32 {
+    let (i, fx) = cell(x)
+    let (j, fy) = cell(y)
+    let (k, fz) = cell(z)
+    let best: f32 = 9.0
+    for a in 0i32..3 {
+        for b in 0i32..3 {
+            for c in 0i32..3 {
+                let h = hash3(wrap(i + a - 1, n) + seed * 64, wrap(j + b - 1, n), wrap(k + c - 1, n))
+                let dx = (a - 1).to_f32() + u01(h) - fx
+                let dy = (b - 1).to_f32() + u01(hash3(h.to_i32(), 1, 0)) - fy
+                let dz = (c - 1).to_f32() + u01(hash3(h.to_i32(), 2, 0)) - fz
+                let d = dx * dx + dy * dy + dz * dz
+                if d < best { best = d }
+            }
+        }
+    }
+    1.0 - lo(std.f32.sqrt(best), 1.0)
+}
+
+priv fn value3(x: f32, y: f32, z: f32, n: i32, seed: i32) -> f32 {
+    let (i, fx) = cell(x)
+    let (j, fy) = cell(y)
+    let (k, fz) = cell(z)
+    let ux = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0)
+    let uy = fy * fy * fy * (fy * (fy * 6.0 - 15.0) + 10.0)
+    let uz = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0)
+    let v: [f32; 8] = [0.0f32; 8]
+    for q in 0u64..8 {
+        let a = i + (q & 1).to_i32()
+        let b = j + ((q >> 1) & 1).to_i32()
+        let c = k + ((q >> 2) & 1).to_i32()
+        v[q] = u01(hash3(wrap(a, n) + seed * 64, wrap(b, n), wrap(c, n)))
+    }
+    mix(
+        mix(mix(v[0], v[1], ux), mix(v[2], v[3], ux), uy),
+        mix(mix(v[4], v[5], ux), mix(v[6], v[7], ux), uy),
+        uz,
+    )
+}
+
+pub fn Volume.new() -> Volume needs { std.tasks.Tasks } {
+    let cells: Vec<f32> = filled(0.0, N * N * N)
+    std.tasks.par_for_chunks_mut<f32>(mut cells.view_of_mut(), N * N, { k: u64, mut plane: [f32] => {
+        for j in 0..N {
+            for i in 0..N {
+                let x = i.to_f32() / N.to_f32()
+                let y = j.to_f32() / N.to_f32()
+                let z = k.to_f32() / N.to_f32()
+                let billow = 0.62 * worley(x * 5.0, y * 5.0, z * 5.0, 5, 1)
+                    + 0.26 * worley(x * 11.0, y * 11.0, z * 11.0, 11, 2)
+                    + 0.12 * worley(x * 23.0, y * 23.0, z * 23.0, 23, 3)
+                let soft = 0.55 * value3(x * 6.0, y * 6.0, z * 6.0, 6, 4)
+                    + 0.30 * value3(x * 13.0, y * 13.0, z * 13.0, 13, 5)
+                    + 0.15 * value3(x * 27.0, y * 27.0, z * 27.0, 27, 6)
+                plane[j * N + i] = 0.55 * billow + 0.45 * soft
+            }
+        }
+    } })
+    Volume { cells: move cells }
+}
+
+@inline(always) @overflow(wrap)
+pub fn Volume.at(v: Volume, x: f32, y: f32, z: f32) -> f32 {
+    let (i, fx) = cell(x * 128.0)
+    let (j, fy) = cell(y * 128.0)
+    let (k, fz) = cell(z * 128.0)
+    let i0 = (i & 127).to_u64()
+    let i1 = ((i + 1) & 127).to_u64()
+    let j0 = (j & 127).to_u64() * 128
+    let j1 = ((j + 1) & 127).to_u64() * 128
+    let k0 = (k & 127).to_u64() * 16384
+    let k1 = ((k + 1) & 127).to_u64() * 16384
+    let c: [f32] = v.cells
+    mix(
+        mix(mix(c[k0 + j0 + i0], c[k0 + j0 + i1], fx), mix(c[k0 + j1 + i0], c[k0 + j1 + i1], fx), fy),
+        mix(mix(c[k1 + j0 + i0], c[k1 + j0 + i1], fx), mix(c[k1 + j1 + i0], c[k1 + j1 + i1], fx), fy),
+        fz,
+    )
+}
+
+/// Local optical density in 0..1.
+pub fn Mist.density(m: Mist, v: Volume, p: math.Vec3, time: f32, fine: bool) -> f32 {
+    let drift = time * 3.0
+    let q = 1.0 / m.scale
+    let roll = v.at((p.x + drift) * q * 0.21, 0.37, p.z * q * 0.21) - 0.42
+    let crest = m.top + m.vary * roll * 3.2
+    let body = sat((crest - p.y) / m.soft)
+    if body <= 0.0 { return 0.0 }
+    let a = v.at((p.x + drift) * q, p.y * q * 1.6, p.z * q)
+    let d = body - (1.0 - a) * m.cover
+    if d <= 0.0 { return 0.0 }
+    if !fine { return sat(d * 1.6) }
+    let b = v.at((p.x + drift * 1.4) * q * 4.7, p.y * q * 6.0 - time * 0.004, p.z * q * 4.7)
+    let e = d - (1.0 - b) * m.grain * (1.0 - 0.6 * body)
+    sat(e * 1.8)
+}
+
+pub struct Veil { pub light: math.Vec3, pub pass: f32, pub depth: f32 }
+
+@inline(always) @overflow(wrap)
+priv fn lobe(c: f32, g: f32) -> f32 {
+    let d = 1.0 + g * g - 2.0 * g * c
+    0.0795775 * (1.0 - g * g) / (d * std.f32.sqrt(d))
+}
+
+pub fn Mist.march(m: Mist, v: Volume, w: World, k: Sky, o: math.Vec3, d: math.Vec3, far: f32, time: f32, steps: u64, jitter: f32) -> Veil {
+    let roof = m.top + m.vary * 1.4
+    let t0: f32 = 0.0
+    let t1 = lo(far, m.reach)
+    if o.y > roof {
+        if d.y >= -1.0e-5 { return Veil { light: v3(0.0, 0.0, 0.0), pass: 1.0, depth: far } }
+        t0 = (roof - o.y) / d.y
+    } else if d.y > 1.0e-5 {
+        t1 = lo(t1, (roof - o.y) / d.y)
+    }
+    if t0 >= t1 { return Veil { light: v3(0.0, 0.0, 0.0), pass: 1.0, depth: far } }
+    let c = d.dot(k.sun)
+    let ph0 = 0.75 * lobe(c, 0.72) + 0.25 * lobe(c, -0.15)
+    let ph1 = 0.75 * lobe(c, 0.36) + 0.25 * lobe(c, -0.08)
+    let ph2 = lobe(c, 0.1)
+    let sky_up = k.ambient(v3(0.0, 1.0, 0.0)).scale(0.318)
+    let sum = v3(0.0, 0.0, 0.0)
+    let pass: f32 = 1.0
+    let seen: f32 = 0.0
+    let weight: f32 = 0.0
+    let span = t1 - t0
+    let prev = t0
+    for i in 0..steps {
+        let s = (i + 1).to_f32() / steps.to_f32()
+        let e = t0 + span * s * (0.35 + 0.65 * s)
+        let dt = e - prev
+        let t = prev + dt * jitter
+        prev = e
+        let p = o.add(d.scale(t))
+        let n = m.density(v, p, time, true)
+        if n <= 0.002 { continue }
+        let sig = n * m.sigma
+        let vis = w.sun_vis(p, 60.0)
+        let direct = v3(0.0, 0.0, 0.0)
+        if vis > 0.003 {
+            let tau: f32 = 0.0
+            let step = m.soft * 0.22
+            let at: f32 = step * 0.5
+            for _ in 0u64..5 {
+                tau += m.density(v, p.add(k.sun.scale(at)), time, false) * m.sigma * step
+                at += step * 1.5
+                step *= 1.5
+            }
+            let g = ph0 * std.f32.exp(-tau) + 0.6 * ph1 * std.f32.exp(-tau * 0.4) + 0.4 * ph2 * std.f32.exp(-tau * 0.14)
+            direct = k.sunlight(p.y).scale(vis * g)
+        }
+        let buried = sat((m.top - p.y) / (m.soft * 2.2))
+        let glow = sky_up.scale((1.0 - 0.72 * buried) * (0.35 + 0.65 * w.open(p.x, p.z)))
+        let local = direct.add(glow)
+        let a = 1.0 - std.f32.exp(-sig * dt)
+        sum = sum.add(local.scale(pass * a))
+        seen += t * pass * a
+        weight += pass * a
+        pass *= 1.0 - a
+        if pass < 0.01 { pass = 0.0; break }
+    }
+    Veil { light: sum, pass, depth: if weight > 0.0 { seen / weight } else { far } }
+}

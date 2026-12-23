@@ -1,0 +1,95 @@
+/// Turns the downloaded survey files into the film's 10 m grid.
+namespace pokhara
+
+pub const EAST0: f64 = 764000.0
+pub const NORTH1: f64 = 3176000.0
+priv const SCENE_EAST: f64 = 699960.0
+priv const SCENE_NORTH: f64 = 3200040.0
+
+/// UTM zone 44N metres to degrees on WGS84.
+pub fn utm44_to_lonlat(east: f64, north: f64) -> (f64, f64) {
+    let a: f64 = 6378137.0
+    let e2: f64 = 0.00669437999014
+    let ep = e2 / (1.0 - e2)
+    let m = north / 0.9996
+    let mu = m / (a * (1.0 - e2 / 4.0 - 3.0 * e2 * e2 / 64.0 - 5.0 * e2 * e2 * e2 / 256.0))
+    let s = std.f64.sqrt(1.0 - e2)
+    let e1 = (1.0 - s) / (1.0 + s)
+    let f = mu
+        + (1.5 * e1 - 27.0 / 32.0 * e1 * e1 * e1) * std.f64.sin(2.0 * mu)
+        + (21.0 / 16.0 * e1 * e1 - 55.0 / 32.0 * e1 * e1 * e1 * e1) * std.f64.sin(4.0 * mu)
+        + 151.0 / 96.0 * e1 * e1 * e1 * std.f64.sin(6.0 * mu)
+    let sf = std.f64.sin(f)
+    let cf = std.f64.cos(f)
+    let tf = sf / cf
+    let c = ep * cf * cf
+    let t = tf * tf
+    let w = 1.0 - e2 * sf * sf
+    let n = a / std.f64.sqrt(w)
+    let r = a * (1.0 - e2) / (w * std.f64.sqrt(w))
+    let d = (east - 500000.0) / (n * 0.9996)
+    let d2 = d * d
+    let lat = f - n * tf / r * (d2 / 2.0
+        - (5.0 + 3.0 * t + 10.0 * c - 4.0 * c * c - 9.0 * ep) * d2 * d2 / 24.0
+        + (61.0 + 90.0 * t + 298.0 * c + 45.0 * t * t) * d2 * d2 * d2 / 720.0)
+    let lon = (d - (1.0 + 2.0 * t + c) * d * d2 / 6.0
+        + (5.0 - 2.0 * c + 28.0 * t - 3.0 * c * c + 8.0 * ep + 24.0 * t * t) * d * d2 * d2 / 120.0) / cf
+    let deg: f64 = 57.29577951308232
+    (81.0 + lon * deg, lat * deg)
+}
+
+@inline(always)
+priv fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
+priv fn elevation(west: [f32], east: [f32], lon: f64, lat: f64) -> f32 {
+    let u = (lon - 83.0) * 3600.0
+    let v = (29.0 - lat) * 3600.0
+    let i = u.to_u64()
+    let j = v.to_u64()
+    let fx = (u - i.to_f64()).to_f32()
+    let fy = (v - j.to_f64()).to_f32()
+    let r: [f32; 4] = [0.0f32; 4]
+    for k in 0u64..4 {
+        let y = std.num.min(j + k, 3600) - 1
+        let q: [f32; 4] = [0.0f32; 4]
+        for m in 0u64..4 {
+            let x = i + m - 1
+            q[m] = if x < 3600 { west[y * 3600 + x] } else { east[y * 3600 + x - 3600] }
+        }
+        r[k] = cubic(q[0], q[1], q[2], q[3], fx)
+    }
+    cubic(r[0], r[1], r[2], r[3], fy)
+}
+
+priv fn dem_tile(path: str) -> Vec<f32> needs { std.sys.Fs } fails { std.sys.IoError, TiffError } {
+    let b = std.sys.Fs.read(path)?
+    let t = Tiff.open(b)?
+    let bits = t.window(b, 0, 0, 3600, 3600)?
+    let out = Vec.with_capacity<f32>(bits.len())
+    for x in bits { out.push(std.f32.from_bits(x)) }
+    out
+}
+
+pub fn survey(dir: str) -> World needs { std.sys.Fs, std.tasks.Tasks } fails { std.sys.IoError, TiffError } {
+    let west = dem_tile("${dir}/dem_e083.tif")?
+    let east = dem_tile("${dir}/dem_e084.tif")?
+    let dem: Vec<f32> = filled(0.0, GRID_W * GRID_H)
+    std.tasks.par_for_chunks_mut<f32>(mut dem.view_of_mut(), GRID_W, { row: u64, mut line: [f32] => {
+        for c in 0..GRID_W {
+            let (lon, lat) = utm44_to_lonlat(EAST0 + c.to_f64() * 10.0, NORTH1 - row.to_f64() * 10.0)
+            line[c] = elevation(west, east, lon, lat)
+        }
+    } })
+    let rgb: Vec<u16> = filled(0u16, GRID_W * GRID_H * 3)
+    let names: [str; 3] = ["B04", "B03", "B02"]
+    let px = ((EAST0 - SCENE_EAST) / 10.0).to_u64()
+    let py = ((SCENE_NORTH - NORTH1) / 10.0).to_u64()
+    for k in 0u64..3 {
+        let b = std.sys.Fs.read("${dir}/${names[k]}.tif")?
+        let band = Tiff.open(b)?.window(b, px, py, GRID_W, GRID_H)?
+        for i in 0..band.len() { rgb[i * 3 + k] = band[i].to_u16() }
+    }
+    World.build(move dem, rgb)
+}

@@ -1,0 +1,219 @@
+namespace pokhara
+
+priv const R_GROUND: f32 = 6360000.0
+priv const R_TOP: f32 = 6440000.0
+priv const T_W: u64 = 512
+priv const T_H: u64 = 96
+priv const S_W: u64 = 360
+priv const S_H: u64 = 160
+
+pub struct Sky {
+    pub sun: math.Vec3
+    pub haze: f32
+    trans: Vec<f32>
+    dome: Vec<f32>
+    pub sh: Vec<f32>
+}
+
+@inline(always)
+priv fn rho(h: f32, haze: f32) -> math.Vec3 {
+    let oz = hi(0.0, 1.0 - (h - 25000.0).abs() / 15000.0)
+    v3(std.f32.exp(-h / 8000.0), haze * std.f32.exp(-h / 1300.0), oz)
+}
+
+@inline(always)
+priv fn extinct(d: math.Vec3) -> math.Vec3 {
+    v3(
+        5.802e-6 * d.x + 4.4e-6 * d.y + 0.65e-6 * d.z,
+        13.558e-6 * d.x + 4.4e-6 * d.y + 1.881e-6 * d.z,
+        33.1e-6 * d.x + 4.4e-6 * d.y + 0.085e-6 * d.z,
+    )
+}
+
+priv fn exit_len(r: f64, mu: f64) -> f32 {
+    let top = R_TOP.to_f64()
+    let disc = r * r * (mu * mu - 1.0) + top * top
+    (std.f64.sqrt(if disc > 0.0 { disc } else { 0.0 }) - r * mu).to_f32()
+}
+
+priv fn build_trans(haze: f32) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(T_W * T_H * 3)
+    for j in 0..T_H {
+        let hf = j.to_f32() / (T_H - 1).to_f32()
+        let h = hf * hf * 79000.0
+        for i in 0..T_W {
+            let u = i.to_f32() / (T_W - 1).to_f32() * 2.0 - 1.0
+            let mu = if u < 0.0 { -u * u } else { u * u }
+            let r = (R_GROUND + h).to_f64()
+            let len = exit_len(r, mu.to_f64())
+            let od = v3(0.0, 0.0, 0.0)
+            let steps: u64 = 160
+            let prev: f32 = 0.0
+            let blocked = false
+            for k in 0..steps {
+                let s = (k + 1).to_f32() / steps.to_f32()
+                let t1 = len * s * s
+                let t = (0.5 * (prev + t1)).to_f64()
+                let rr = std.f64.sqrt(r * r + t * t + 2.0 * r * t * mu.to_f64())
+                let hh = (rr - R_GROUND.to_f64()).to_f32()
+                if hh < -2000.0 { blocked = true }
+                od = od.add(extinct(rho(hi(hh, 0.0), haze)).scale(t1 - prev))
+                prev = t1
+            }
+            let tr = if blocked { v3(0.0, 0.0, 0.0) } else { exp3(od.neg()) }
+            out.push(tr.x)
+            out.push(tr.y)
+            out.push(tr.z)
+        }
+    }
+    out
+}
+
+@inline(always)
+priv fn fetch3(t: [f32], w: u64, h: u64, u: f32, v: f32) -> math.Vec3 {
+    let x = lo(hi(u, 0.0), 1.0) * (w - 1).to_f32()
+    let y = lo(hi(v, 0.0), 1.0) * (h - 1).to_f32()
+    let i = std.num.min(x.to_u64(), w - 2)
+    let j = std.num.min(y.to_u64(), h - 2)
+    let fx = x - i.to_f32()
+    let fy = y - j.to_f32()
+    let a = (j * w + i) * 3
+    let b = a + w * 3
+    let wa = (1.0 - fx) * (1.0 - fy)
+    let wb = fx * (1.0 - fy)
+    let wc = (1.0 - fx) * fy
+    let wd = fx * fy
+    v3(
+        t[a] * wa + t[a + 3] * wb + t[b] * wc + t[b + 3] * wd,
+        t[a + 1] * wa + t[a + 4] * wb + t[b + 1] * wc + t[b + 4] * wd,
+        t[a + 2] * wa + t[a + 5] * wb + t[b + 2] * wc + t[b + 5] * wd,
+    )
+}
+
+pub fn Sky.sunlight(k: Sky, h: f32) -> math.Vec3 { sun_at(k.trans, h, k.sun.y).scale(20.0) }
+
+@inline(always)
+priv fn sun_at(t: [f32], h: f32, mu: f32) -> math.Vec3 {
+    let u = if mu < 0.0 { -std.f32.sqrt(-mu) } else { std.f32.sqrt(mu) }
+    fetch3(t, T_W, T_H, u * 0.5 + 0.5, std.f32.sqrt(hi(h, 0.0) / 79000.0))
+}
+
+@inline(always)
+priv fn phase_mie(c: f32) -> f32 {
+    let g: f32 = 0.78
+    let d = 1.0 + g * g - 2.0 * g * c
+    0.1193662 * (1.0 - g * g) * (1.0 + c * c) / ((2.0 + g * g) * d * std.f32.sqrt(d))
+}
+
+@inline(always)
+priv fn scatter(k_trans: [f32], d: math.Vec3, h: f32, mu_sun: f32, pr: f32, pm: f32) -> math.Vec3 {
+    let sun = sun_at(k_trans, h, mu_sun)
+    let r = d.x * pr
+    let m = d.y * 3.996e-6 * pm
+    let glow = sat(mu_sun * 6.0 + 0.55)
+    let iso = d.x * 0.0795775 * 0.55 * glow
+    v3(
+        20.0 * (sun.x * (5.802e-6 * r + m) + iso * 5.802e-6 * 0.30),
+        20.0 * (sun.y * (13.558e-6 * r + m) + iso * 13.558e-6 * 0.27),
+        20.0 * (sun.z * (33.1e-6 * r + m) + iso * 33.1e-6 * 0.24),
+    )
+}
+
+priv fn dome_ray(trans: [f32], haze: f32, sun: math.Vec3, h0: f32, dir: math.Vec3) -> math.Vec3 {
+    let r = (R_GROUND + h0).to_f64()
+    let mu = hi(dir.y, 0.0).to_f64()
+    let len = exit_len(r, mu)
+    let c = dir.dot(sun)
+    let pr = 0.0596831 * (1.0 + c * c)
+    let pm = phase_mie(c)
+    let sum = v3(0.0, 0.0, 0.0)
+    let od = v3(0.0, 0.0, 0.0)
+    let prev: f32 = 0.0
+    for k in 0u64..48 {
+        let s = (k + 1).to_f32() / 48.0
+        let t1 = len * s * s
+        let dt = t1 - prev
+        let t = (0.5 * (prev + t1)).to_f64()
+        let rr = std.f64.sqrt(r * r + t * t + 2.0 * r * t * mu)
+        let h = (rr - R_GROUND.to_f64()).to_f32()
+        let mu_s = ((r * sun.y.to_f64() + t * c.to_f64()) / rr).to_f32()
+        let d = rho(h, haze)
+        let e = extinct(d).scale(dt)
+        let tr = exp3(od.add(e.scale(0.5)).neg())
+        sum = sum.add(scatter(trans, d, h, mu_s, pr, pm).mul(tr).scale(dt))
+        od = od.add(e)
+        prev = t1
+    }
+    sum
+}
+
+pub fn Sky.new(azimuth_deg: f32, elevation_deg: f32, haze: f32, cam_h: f32) -> Sky {
+    let az = azimuth_deg * PI / 180.0
+    let el = elevation_deg * PI / 180.0
+    let sun = v3(std.f32.sin(az) * std.f32.cos(el), std.f32.sin(el), -std.f32.cos(az) * std.f32.cos(el))
+    let trans = build_trans(haze)
+    let dome = Vec.with_capacity<f32>(S_W * S_H * 3)
+    let sh = filled(0.0f32, 12)
+    for j in 0..S_H {
+        let v = j.to_f32() / (S_H - 1).to_f32()
+        let e = v * v * PI * 0.5
+        let e1 = (v + 1.0 / S_H.to_f32()) * (v + 1.0 / S_H.to_f32()) * PI * 0.5
+        for i in 0..S_W {
+            let a = i.to_f32() / (S_W - 1).to_f32() * PI * 2.0
+            let dir = v3(std.f32.sin(a) * std.f32.cos(e), std.f32.sin(e), -std.f32.cos(a) * std.f32.cos(e))
+            let c = dome_ray(trans, haze, sun, cam_h, dir)
+            dome.push(c.x)
+            dome.push(c.y)
+            dome.push(c.z)
+            let w = std.f32.cos(e) * (e1 - e) * (2.0 * PI / S_W.to_f32())
+            let basis: [f32; 4] = [0.282095, 0.488603 * dir.x, 0.488603 * dir.y, 0.488603 * dir.z]
+            for b in 0u64..4 {
+                sh[b * 3] += c.x * basis[b] * w
+                sh[b * 3 + 1] += c.y * basis[b] * w
+                sh[b * 3 + 2] += c.z * basis[b] * w
+            }
+        }
+    }
+    Sky { sun, haze, trans, dome, sh }
+}
+
+pub fn Sky.radiance(k: Sky, dir: math.Vec3) -> math.Vec3 {
+    let a = std.f32.atan2(dir.x, -dir.z) / (2.0 * PI)
+    let u = if a < 0.0 { a + 1.0 } else { a }
+    let e = std.f32.asin(sat(dir.y)) / (PI * 0.5)
+    fetch3(k.dome, S_W, S_H, u, std.f32.sqrt(e))
+}
+
+pub fn Sky.ambient(k: Sky, n: math.Vec3) -> math.Vec3 {
+    let s: [f32] = k.sh
+    let b0: f32 = 0.886227 * 1.55
+    let b1: f32 = 1.023327 * 1.55
+    v3(
+        hi(0.0, b0 * s[0] + b1 * (s[3] * n.x + s[6] * n.y + s[9] * n.z)),
+        hi(0.0, b0 * s[1] + b1 * (s[4] * n.x + s[7] * n.y + s[10] * n.z)),
+        hi(0.0, b0 * s[2] + b1 * (s[5] * n.x + s[8] * n.y + s[11] * n.z)),
+    )
+}
+
+pub struct Air { pub light: math.Vec3, pub trans: math.Vec3 }
+
+pub fn Sky.air(k: Sky, w: World, o: math.Vec3, d: math.Vec3, dist: f32, jitter: f32) -> Air {
+    let c = d.dot(k.sun)
+    let pr = 0.0596831 * (1.0 + c * c)
+    let pm = phase_mie(c)
+    let sum = v3(0.0, 0.0, 0.0)
+    let od = v3(0.0, 0.0, 0.0)
+    let n: u64 = 4
+    let dt = dist / n.to_f32()
+    for i in 0..n {
+        let p = o.add(d.scale(dt * (i.to_f32() + jitter)))
+        let r = rho(p.y, k.haze)
+        let e = extinct(r).scale(dt)
+        let tr = exp3(od.add(e.scale(0.5)).neg())
+        let lit = 0.15 + 0.85 * w.sun_vis(p, 120.0)
+        let full = scatter(k.trans, r, p.y, k.sun.y, pr * lit, pm * lit)
+        sum = sum.add(full.mul(tr).scale(dt))
+        od = od.add(e)
+    }
+    Air { light: sum, trans: exp3(od.neg()) }
+}

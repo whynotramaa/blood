@@ -1,0 +1,72 @@
+/// Ten seconds of music and air: bowls and water on the lake, choir and wind at the summit.
+namespace pokhara
+
+pub const CUT_NS: u64 = 4_750_000_000
+pub const END_NS: u64 = 10_000_000_000
+
+priv fn compose_score() -> audio.Score {
+    let sc = audio.Score.new(audio.Groove.straight(60.0), audio.Key.d_minor(), END_NS)
+    sc.space(5.5, 30.0, 0.55, 1.5)
+    sc.mono_below(110.0)
+    sc.master_target(-17.0, -1.5)
+    sc.tail_fade(8_900_000_000)
+    let sub = audio.Rack.warm_analog_sub()
+    sc.reese_note(.{ rack: sub, at_ns: 0, dur_ns: 4_600_000_000, midi: 26.0, vel: 0.34 })
+    sc.reese_note(.{ rack: sub, at_ns: CUT_NS, dur_ns: 4_600_000_000, midi: 26.0, vel: 0.50 })
+    sc.automate_ns(.ReeseCutoff, 0, CUT_NS, 90.0, 260.0, .Exp)
+    sc.automate_ns(.ReeseCutoff, CUT_NS, 7_500_000_000, 420.0, 160.0, .Exp)
+    let bowl = audio.ModalSpec { material: .Bell, tight: 0.12, bright: 0.24, room: 0.85 }
+    sc.modal_hit(audio.ModalSpec { at_ns: 250_000_000, midi: 50.0, vel: 0.50, pan: -0.2, ..bowl })
+    sc.modal_hit(audio.ModalSpec { at_ns: 2_500_000_000, midi: 57.0, vel: 0.34, pan: 0.3, ..bowl })
+    sc.modal_hit(audio.ModalSpec { at_ns: CUT_NS, midi: 38.0, vel: 0.62, ..bowl })
+    sc.modal_hit(audio.ModalSpec { at_ns: 7_250_000_000, midi: 62.0, vel: 0.26, pan: 0.25, ..bowl })
+    for (at, midi, pan) in [(1_200_000_000u64, 69.0f32, -0.4f32), (3_300_000_000, 74.0, 0.4), (6_000_000_000, 77.0, -0.35), (8_000_000_000, 74.0, 0.35)] {
+        sc.glass(.{ at_ns: at, midi, vel: 0.13, pan, attack_ms: 380.0, decay_mul: 3.0, detune_cents: 6.0 })
+    }
+    sc.swell(.{ end_ns: CUT_NS, len_ns: 2_400_000_000, midi: 50.0, gain_db: -11.0, bright: 0.30, breath: 0.65, t60_s: 4.0 })
+    sc.boom(.{ at_ns: CUT_NS, midi: 26.0, vel: 0.62, decay_ms: 1500.0, punch: 0.22, grit: 0.12, room: 0.85 })
+    for (midi, pan, vel) in [(50.0f32, 0.0f32, 0.42f32), (57.0, -0.35, 0.34), (62.0, 0.35, 0.30), (65.0, -0.15, 0.24)] {
+        sc.vocal_note(.{
+            at_ns: CUT_NS, dur_ns: 4_300_000_000, midi, vel, pan, vowel: .U, vowel_end: .A
+            attack_ms: 900.0, release_ms: 1200.0, breath: 0.30, bright: 0.30, room: 0.85, vibrato_cents: 9.0
+        })
+    }
+    sc
+}
+
+/// Water, paddle strokes and mountain wind, straight from filtered noise.
+@overflow(wrap)
+priv fn add_air(mut buf: audio.Buffer) {
+    let n = buf.frames()
+    let rng: u32 = 20251125
+    let low: [f32; 4] = [0.0f32; 4]
+    let mid: [f32; 4] = [0.0f32; 4]
+    for i in 0..n {
+        let t = i.to_f32() / 48000.0
+        let stroke = std.f32.sin(t * 2.4 + 0.5)
+        let dip = hi(stroke, 0.0) * hi(stroke, 0.0) * hi(stroke, 0.0)
+        let lake = 1.0 - smooth(4.55, 4.78, t)
+        let peak = smooth(4.70, 5.6, t) * (1.0 - smooth(8.9, 9.95, t))
+        let gust = 0.6 + 0.5 * fbm2(t * 0.9, 3.0, 3, 900)
+        for c in 0u64..2 {
+            let w = next(mut rng) * 2.0 - 1.0
+            let a = c * 2
+            low[a] += (w - low[a]) * 0.020 * (0.7 + gust)
+            low[a + 1] += (low[a] - low[a + 1]) * 0.05
+            mid[a] += (w - mid[a]) * 0.16
+            mid[a + 1] += (mid[a] - mid[a + 1]) * 0.030
+            let hiss = mid[a] - mid[a + 1]
+            let lap = 0.5 + 0.5 * noise2(t * 5.0, c.to_f32() * 7.0, 901)
+            let water = hiss * lake * (0.010 * lap * lap + 0.060 * dip * (0.4 + 0.6 * noise2(t * 24.0, 1.0, 902).abs()))
+            let wind = (low[a] - low[a + 1]) * peak * gust * 0.32
+            let fade = smooth(0.0, 0.3, t)
+            buf.samples[i * 2 + c] = buf.samples[i * 2 + c] + (water + wind) * fade
+        }
+    }
+}
+
+pub fn write_score(path: str) needs { std.sys.Fs } fails { audio.Error } {
+    let buf = compose_score().bounce(audio.KitBank.empty())
+    add_air(mut buf)
+    audio.write_wav(path, buf)?
+}

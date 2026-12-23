@@ -1,0 +1,153 @@
+/// A wooden doonga and its boatman, small in the frame.
+namespace pokhara
+
+@derive(Copy)
+pub struct Boat { pub at: math.Vec3, pub cos: f32, pub sin: f32, pub stroke: f32 }
+
+pub const BOAT_X: f32 = 25953.0
+pub const BOAT_Z: f32 = 52222.0
+
+pub fn boat_at(time: f32) -> Boat {
+    let a: f32 = 0.16
+    let run = 0.85 * time + 0.10 * std.f32.sin(time * 2.4)
+    Boat {
+        at: v3(BOAT_X - std.f32.cos(a) * run, LAKE_Y + 0.012 * std.f32.sin(time * 1.7), BOAT_Z - std.f32.sin(a) * run)
+        cos: std.f32.cos(a)
+        sin: std.f32.sin(a)
+        stroke: std.f32.sin(time * 2.4)
+    }
+}
+
+@inline(always)
+priv fn rod(p: math.Vec3, a: math.Vec3, b: math.Vec3, r0: f32, r1: f32) -> f32 {
+    let ab = b.sub(a)
+    let h = sat(p.sub(a).dot(ab) / ab.dot(ab))
+    p.sub(a.add(ab.scale(h))).length() - mix(r0, r1, h)
+}
+
+@inline(always)
+priv fn soft_min(a: f32, b: f32, k: f32) -> f32 {
+    let h = hi(k - (a - b).abs(), 0.0) / k
+    lo(a, b) - h * h * k * 0.25
+}
+
+/// Distance and material: 0 hull, 1 clothing, 2 skin, 3 wood, 4 trousers.
+priv fn field(p: math.Vec3, s: f32) -> (f32, u32) {
+    let q = (p.x / 2.9).abs()
+    let q2 = q * q
+    let beam = 0.52 * hi(0.03, 1.0 - q2 * q)
+    let rim = 0.30 + 0.30 * q2 * q
+    let keel = -0.16 + 0.36 * q2 * q2
+    let slope = 0.72 + 0.28 * sat((p.y - keel) / 0.4)
+    let outer = hi(hi(p.z.abs() - beam * slope, p.y - rim), hi(keel - p.y, p.x.abs() - 2.88))
+    let inner = hi(p.z.abs() - beam * slope + 0.045, keel + 0.06 - p.y)
+    let d = hi(outer, -inner) * 0.72
+    let m: u32 = 0
+    let bench = hi(hi((p.x - 0.35).abs() - 0.11, (p.y - 0.19).abs() - 0.018), p.z.abs() - 0.46)
+    let bench2 = hi(hi((p.x - 1.75).abs() - 0.16, (p.y - 0.23).abs() - 0.018), p.z.abs() - 0.36)
+    let b = lo(bench, bench2)
+    if b < d { d = b; m = 3 }
+    let lean = 0.07 * s
+    let hip = v3(1.72, 0.34, 0.0)
+    let chest = v3(1.60 - lean, 0.77, 0.0)
+    let neck = v3(1.57 - lean, 0.92, 0.0)
+    let torso = soft_min(rod(p, hip, chest, 0.155, 0.165), rod(p, chest, neck, 0.15, 0.065), 0.10)
+    let hand_a = v3(1.22 - 0.16 * s, 0.86 + 0.03 * s, 0.24)
+    let hand_b = v3(1.20 - 0.20 * s, 0.52, 0.46)
+    let sh_a = v3(1.58 - lean, 0.86, 0.17)
+    let el_a = v3(1.42 - lean, 0.70, 0.30)
+    let sh_b = v3(1.58 - lean, 0.86, -0.17)
+    let el_b = v3(1.38 - lean, 0.66, -0.10)
+    let arms = lo(
+        soft_min(rod(p, sh_a, el_a, 0.062, 0.048), rod(p, el_a, hand_b, 0.046, 0.034), 0.03),
+        soft_min(rod(p, sh_b, el_b, 0.062, 0.048), rod(p, el_b, hand_a, 0.046, 0.034), 0.03),
+    )
+    let body = soft_min(torso, arms, 0.06)
+    if body < d { d = body; m = 1 }
+    let legs = lo(rod(p, v3(1.70, 0.31, 0.10), v3(1.26, 0.36, 0.14), 0.085, 0.065), rod(p, v3(1.26, 0.36, 0.14), v3(1.12, -0.02, 0.13), 0.062, 0.045))
+    let legs2 = lo(rod(p, v3(1.70, 0.31, -0.10), v3(1.26, 0.36, -0.14), 0.085, 0.065), rod(p, v3(1.26, 0.36, -0.14), v3(1.12, -0.02, -0.13), 0.062, 0.045))
+    let l = lo(legs, legs2)
+    if l < d { d = l; m = 4 }
+    let c = p.sub(v3(1.53 - lean, 1.075, 0.0))
+    let head = v3(c.x, c.y * 0.82, c.z * 1.12).length() - 0.098
+    if head < d { d = head; m = 2 }
+    let cap = hi(v3(c.x - 0.01, (c.y - 0.035) * 0.85, c.z * 1.05).length() - 0.116, 0.025 - c.y + 0.5 * -c.x)
+    if cap < d { d = cap; m = 5 }
+    let blade = hand_b.add(hand_b.sub(hand_a).scale(1.75))
+    let pole = rod(p, hand_a, blade, 0.016, 0.016)
+    let tip = p.sub(blade)
+    let paddle = hi(v3(tip.x * 0.8, tip.y * 0.42, tip.z).length() - 0.115, (tip.x + 0.25 * tip.z).abs() - 0.02)
+    let w = lo(pole, paddle)
+    if w < d { d = w; m = 3 }
+    (d, m)
+}
+
+@inline(always)
+priv fn inside(b: Boat, p: math.Vec3) -> math.Vec3 {
+    let r = p.sub(b.at)
+    v3(r.x * b.cos + r.z * b.sin, r.y, r.z * b.cos - r.x * b.sin)
+}
+
+pub fn Boat.hit(b: Boat, o: math.Vec3, d: math.Vec3, far: f32) -> Hit {
+    let c = b.at.add(v3(0.0, 0.5, 0.0)).sub(o)
+    let near = c.dot(d)
+    if near < -3.2 || c.dot(c) - near * near > 10.3 { return Hit { t: 0.0, found: false } }
+    let lp = inside(b, o)
+    let ld = v3(d.x * b.cos + d.z * b.sin, d.y, d.z * b.cos - d.x * b.sin)
+    let t = hi(near - 3.3, 0.02)
+    let stop = lo(near + 3.3, far)
+    for _ in 0u64..110 {
+        let (s, _) = field(lp.add(ld.scale(t)), b.stroke)
+        if s < 0.0012 + t * 0.00003 { return Hit { t, found: true } }
+        t += s * 0.85
+        if t > stop { break }
+    }
+    Hit { t: 0.0, found: false }
+}
+
+pub fn Boat.shade(b: Boat, w: World, k: Sky, p: math.Vec3) -> math.Vec3 {
+    let q = inside(b, p)
+    let (s, m) = field(q, b.stroke)
+    let e: f32 = 0.006
+    let (sx, _) = field(v3(q.x + e, q.y, q.z), b.stroke)
+    let (sy, _) = field(v3(q.x, q.y + e, q.z), b.stroke)
+    let (sz, _) = field(v3(q.x, q.y, q.z + e), b.stroke)
+    let l = unit(v3(sx - s, sy - s, sz - s))
+    let n = v3(l.x * b.cos - l.z * b.sin, l.y, l.z * b.cos + l.x * b.sin)
+    let streak = noise2(q.x * 3.0, q.y * 46.0 + q.z * 40.0, 801) * 0.5 + noise2(q.x * 14.0, q.y * 90.0, 802) * 0.3
+    let wear = smooth(0.05, 0.55, fbm2(q.x * 2.6, q.y * 9.0, 4, 803) + 0.10)
+    let wood = v3(0.17, 0.115, 0.072).scale(1.0 + 0.5 * streak)
+    let paint = if q.y > 0.19 + 0.30 * (q.x / 2.9).abs() * (q.x / 2.9) * (q.x / 2.9) { v3(0.20, 0.155, 0.055) } else { v3(0.045, 0.13, 0.22) }
+    let fold = 1.0 + 0.45 * noise2(q.x * 13.0 + q.y * 7.0, q.y * 11.0 + q.z * 9.0, 804)
+    let alb = match m {
+        0 => paint.lerp(wood, wear)
+        1 => v3(0.105, 0.036, 0.030).scale(fold)
+        2 => v3(0.17, 0.095, 0.062)
+        3 => wood.scale(1.25)
+        4 => v3(0.05, 0.05, 0.058).scale(fold)
+        _ => v3(0.022, 0.019, 0.018).scale(fold)
+    }
+    let damp = mix(0.45, 1.0, smooth(0.0, 0.10, q.y))
+    let (oc, _) = field(q.add(l.scale(0.12)), b.stroke)
+    let occl = 0.35 + 0.65 * sat(oc / 0.10)
+    let up = v3(0.0, 1.0, 0.0)
+    let amb = k.ambient(n).scale(0.75).add(k.ambient(up).scale(0.10)).scale(0.318 * occl * w.open(p.x, p.z))
+    let sun = k.sunlight(p.y).scale(0.318 * hi(n.dot(k.sun), 0.0) * w.sun_vis(p, 10.0))
+    alb.scale(damp).mul(amb.add(sun))
+}
+
+/// Slope the boat's wake adds to the water.
+pub fn Boat.wake(b: Boat, x: f32, z: f32, time: f32) -> (f32, f32) {
+    let q = inside(b, v3(x, LAKE_Y, z))
+    if q.x < -3.4 || q.x > 26.0 || q.z.abs() > 12.0 { return (0.0, 0.0) }
+    let back = q.x + 2.9
+    let arm = 0.30 * back + 0.25
+    let off = q.z.abs() - arm
+    let fade = std.f32.exp(-back / 11.0) * smooth(-0.3, 1.2, back)
+    let v = std.f32.exp(-off * off * 3.2) * std.f32.cos(off * 7.0 - time * 3.0) * 0.055 * fade
+    let trail = std.f32.exp(-q.z * q.z * 1.6) * std.f32.sin(q.x * 4.2 - time * 2.6) * 0.020 * std.f32.exp(-back / 8.0)
+    let side: f32 = if q.z > 0.0 { 1.0 } else { -1.0 }
+    let lx = -v * 0.29 + trail
+    let lz = v * side
+    (lx * b.cos - lz * b.sin, lz * b.cos + lx * b.sin)
+}

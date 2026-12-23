@@ -1,0 +1,97 @@
+/// The lab: halation, tone curve, grade, vignette and grain.
+namespace pokhara
+
+priv fn blur(src: [f32], w: u64, h: u64, radius: f32) -> Vec<f32> {
+    let n = (radius * 2.5).to_u64() + 1
+    let k: Vec<f32> = []
+    let total: f32 = 0.0
+    for i in 0..n {
+        let g = std.f32.exp(-(i.to_f32() * i.to_f32()) / (2.0 * radius * radius))
+        k.push(g)
+        total += if i == 0 { g } else { 2.0 * g }
+    }
+    let mid: Vec<f32> = filled(0.0, w * h * 3)
+    let out: Vec<f32> = filled(0.0, w * h * 3)
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0u64..3 {
+                let a = src[(y * w + x) * 3 + c] * k[0]
+                for i in 1..n {
+                    let l = if x >= i { x - i } else { 0 }
+                    let r = std.num.min(x + i, w - 1)
+                    a += k[i] * (src[(y * w + l) * 3 + c] + src[(y * w + r) * 3 + c])
+                }
+                mid[(y * w + x) * 3 + c] = a / total
+            }
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            for c in 0u64..3 {
+                let a = mid[(y * w + x) * 3 + c] * k[0]
+                for i in 1..n {
+                    let u = if y >= i { y - i } else { 0 }
+                    let d = std.num.min(y + i, h - 1)
+                    a += k[i] * (mid[(u * w + x) * 3 + c] + mid[(d * w + x) * 3 + c])
+                }
+                out[(y * w + x) * 3 + c] = a / total
+            }
+        }
+    }
+    out
+}
+
+@inline(always)
+priv fn film(x: f32) -> f32 {
+    let a = hi(x, 0.0)
+    sat((a * (2.51 * a + 0.03)) / (a * (2.43 * a + 0.59) + 0.14))
+}
+
+pub fn develop(img: [f32], w: u64, h: u64, frame: u64, gain: f32) -> Vec<u8> {
+    let qw = w / 4
+    let qh = h / 4
+    let small: Vec<f32> = filled(0.0, qw * qh * 3)
+    for y in 0..qh * 4 {
+        for x in 0..qw * 4 {
+            for c in 0u64..3 { small[(y / 4 * qw + x / 4) * 3 + c] += img[(y * w + x) * 3 + c] * gain / 16.0 }
+        }
+    }
+    let tight = blur(small, qw, qh, w.to_f32() / 960.0)
+    let wide = blur(small, qw, qh, w.to_f32() / 110.0)
+    let out = Vec.with_capacity<u8>(w * h * 3)
+    for y in 0..h {
+        for x in 0..w {
+            let gx = lo(hi((x.to_f32() + 0.5) / 4.0 - 0.5, 0.0), (qw - 2).to_f32())
+            let gy = lo(hi((y.to_f32() + 0.5) / 4.0 - 0.5, 0.0), (qh - 2).to_f32())
+            let i = gx.to_u64()
+            let j = gy.to_u64()
+            let fx = gx - i.to_f32()
+            let fy = gy - j.to_f32()
+            let at = (j * qw + i) * 3
+            let p: [f32; 3] = [0.0f32; 3]
+            let u = (x.to_f32() / w.to_f32() - 0.5) * 2.0
+            let v = (y.to_f32() / h.to_f32() - 0.5) * 2.0
+            let shade = 1.0 - 0.20 * (0.8 * u * u + 0.35 * v * v)
+            for c in 0u64..3 {
+                let a = mix(mix(tight[at + c], tight[at + 3 + c], fx), mix(tight[at + qw * 3 + c], tight[at + qw * 3 + 3 + c], fx), fy)
+                let b = mix(mix(wide[at + c], wide[at + 3 + c], fx), mix(wide[at + qw * 3 + c], wide[at + qw * 3 + 3 + c], fx), fy)
+                p[c] = (img[(y * w + x) * 3 + c] * gain * 0.90 + a * 0.05 + b * 0.05) * shade
+            }
+            let lum = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+            let r = film((lum + (p[0] - lum) * 0.96) * 0.62)
+            let g = film((lum + (p[1] - lum) * 0.96) * 0.62)
+            let b = film((lum + (p[2] - lum) * 0.92) * 0.62)
+            let y2 = 0.2126 * r + 0.7152 * g + 0.0722 * b
+            let warm = smooth(0.25, 0.9, y2) * 0.018
+            let cool = (1.0 - smooth(0.0, 0.35, y2)) * 0.010
+            let n = u01(hash3(x.to_i32(), y.to_i32(), frame.to_i32())) + u01(hash3(x.to_i32(), y.to_i32(), frame.to_i32() + 9999)) - 1.0
+            let grain = n * 0.020 * (1.0 - 0.6 * y2)
+            let q: [f32; 3] = [r + warm - cool * 0.3, g + warm * 0.35, b - warm * 0.7 + cool]
+            for c in 0u64..3 {
+                let e = std.f32.pow(sat(q[c]), 1.0 / 2.2) + grain
+                out.push((sat(e) * 255.0 + 0.5).to_u8())
+            }
+        }
+    }
+    out
+}

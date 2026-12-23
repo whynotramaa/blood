@@ -1,0 +1,150 @@
+namespace pokhara
+
+pub const GRID_W: u64 = 4576
+pub const GRID_H: u64 = 6400
+pub const CELL: f32 = 10.0
+pub const LAKE_Y: f32 = 794.5
+priv const AO_W: u64 = 1144
+priv const AO_H: u64 = 1600
+
+pub struct World {
+    pub dem: Vec<f32>
+    pub color: Vec<u32>
+    pub ceil: Vec<f32>
+    pub ao: Vec<f32>
+    pub top: f32
+}
+
+priv struct Raw { dem: Vec<f32>, rgb: Vec<u16> }
+
+@inline(always) @overflow(wrap)
+priv fn tap(g: [f32], w: u64, h: u64, x: f32, z: f32) -> f32 {
+    let cx = lo(hi(x, 0.0), (w - 2).to_f32() + 0.999)
+    let cz = lo(hi(z, 0.0), (h - 2).to_f32() + 0.999)
+    let i = cx.to_u64()
+    let j = cz.to_u64()
+    let fx = cx - i.to_f32()
+    let fz = cz - j.to_f32()
+    let a = j * w + i
+    mix(mix(g[a], g[a + 1], fx), mix(g[a + w], g[a + w + 1], fx), fz)
+}
+
+@inline(always) @overflow(wrap)
+pub fn World.ground(w: World, x: f32, z: f32) -> f32 { tap(w.dem, GRID_W, GRID_H, x / CELL, z / CELL) }
+
+pub fn World.normal(w: World, x: f32, z: f32, e: f32) -> math.Vec3 {
+    let dx = w.ground(x + e, z) - w.ground(x - e, z)
+    let dz = w.ground(x, z + e) - w.ground(x, z - e)
+    unit(v3(-dx, 2.0 * e, -dz))
+}
+
+@inline(always) @overflow(wrap)
+pub fn World.sun_vis(w: World, p: math.Vec3, soft: f32) -> f32 {
+    let c = tap(w.ceil, GRID_W, GRID_H, p.x / CELL, p.z / CELL)
+    smooth(-0.35 * soft, soft, p.y - c)
+}
+
+@inline(always) @overflow(wrap)
+pub fn World.open(w: World, x: f32, z: f32) -> f32 {
+    tap(w.ao, AO_W, AO_H, x / (CELL * 4.0) - 0.5, z / (CELL * 4.0) - 0.5)
+}
+
+@inline(always) @overflow(wrap)
+priv fn texel(c: u32) -> math.Vec3 {
+    v3(
+        (c & 1023u32).to_f32() * (1.0 / 1023.0),
+        ((c >> 10u32) & 1023u32).to_f32() * (1.0 / 1023.0),
+        ((c >> 20u32) & 1023u32).to_f32() * (1.0 / 1023.0),
+    )
+}
+
+pub fn World.albedo(w: World, x: f32, z: f32) -> math.Vec3 {
+    let cx = lo(hi(x / CELL - 0.5, 0.0), (GRID_W - 2).to_f32())
+    let cz = lo(hi(z / CELL - 0.5, 0.0), (GRID_H - 2).to_f32())
+    let i = cx.to_u64()
+    let j = cz.to_u64()
+    let fx = cx - i.to_f32()
+    let fz = cz - j.to_f32()
+    let a = j * GRID_W + i
+    let s = texel(w.color[a]).lerp(texel(w.color[a + 1]), fx)
+        .lerp(texel(w.color[a + GRID_W]).lerp(texel(w.color[a + GRID_W + 1]), fx), fz)
+    s.mul(s)
+}
+
+priv fn build_ao(dem: [f32]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out: Vec<f32> = filled(0.0, AO_W * AO_H)
+    std.tasks.par_for_chunks_mut<f32>(mut out.view_of_mut(), AO_W, { row: u64, mut line: [f32] => {
+        for c in 0..AO_W {
+            let x = c.to_f32() * 4.0 + 2.0
+            let z = row.to_f32() * 4.0 + 2.0
+            let h = tap(dem, GRID_W, GRID_H, x, z)
+            let sum: f32 = 0.0
+            for k in 0u64..12 {
+                let a = (k.to_f32() + 0.3) * PI / 6.0
+                let dx = std.f32.cos(a)
+                let dz = std.f32.sin(a)
+                let best: f32 = 0.0
+                let t: f32 = 4.0
+                while t < 1200.0 {
+                    let s = (tap(dem, GRID_W, GRID_H, x + dx * t, z + dz * t) - h) / (t * CELL)
+                    if s > best { best = s }
+                    t *= 1.35
+                }
+                sum += 1.0 - best / std.f32.sqrt(1.0 + best * best)
+            }
+            line[c] = sum / 12.0
+        }
+    } })
+    out
+}
+
+pub fn World.set_sun(mut w: World, sun: math.Vec3) {
+    let row_step = sun.z / sun.x
+    let fall = CELL * sun.y / sun.x
+    w.ceil = w.dem.clone()
+    let c = GRID_W - 1
+    while c > 0 {
+        c -= 1
+        for r in 0..GRID_H {
+            let q = r.to_f32() + row_step
+            if q < 0.0 || q >= (GRID_H - 1).to_f32() { continue }
+            let j = q.to_u64()
+            let f = q - j.to_f32()
+            let a = j * GRID_W + c + 1
+            let up = mix(w.ceil[a], w.ceil[a + GRID_W], f) - fall
+            let i = r * GRID_W + c
+            if up > w.ceil[i] { w.ceil[i] = up }
+        }
+    }
+}
+
+pub fn World.build(move dem: Vec<f32>, rgb: [u16]) -> World needs { std.tasks.Tasks } {
+    let ao = build_ao(dem)
+    let color: Vec<u32> = filled(0u32, GRID_W * GRID_H)
+    let az: f32 = 161.5168 * PI / 180.0
+    let el: f32 = 38.6074 * PI / 180.0
+    let noon = v3(std.f32.sin(az) * std.f32.cos(el), std.f32.sin(el), -std.f32.cos(az) * std.f32.cos(el))
+    let top: f32 = 0.0
+    for h in dem { if h > top { top = h } }
+    let w = World { dem: move dem, color: [], ceil: [], ao: move ao, top }
+    std.tasks.par_for_chunks_mut<u32>(mut color.view_of_mut(), GRID_W, { row: u64, mut line: [u32] => {
+        for c in 0..GRID_W {
+            let x = (c.to_f32() + 0.5) * CELL
+            let z = (row.to_f32() + 0.5) * CELL
+            let n = w.normal(x, z, 15.0)
+            let direct = hi(n.dot(noon), 0.0)
+            let e = 0.86 * direct + 0.16 * w.open(x, z) + 0.03
+            let flat = 0.86 * noon.y + 0.19
+            let gain = lo(flat / hi(e, 0.22), 2.6)
+            let i = (row * GRID_W + c) * 3
+            let q: [u32; 3] = [0u32; 3]
+            for k in 0u64..3 {
+                let v = lo(rgb[i + k].to_f32() * 0.0001 * gain, 0.90)
+                q[k] = (std.f32.sqrt(v) * 1023.0).to_u32()
+            }
+            line[c] = q[0] | (q[1] << 10u32) | (q[2] << 20u32)
+        }
+    } })
+    w.color = move color
+    w
+}
