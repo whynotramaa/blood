@@ -85,6 +85,22 @@ An `@export` function also needs its C name in the manifest: `ffi: Ffi { symbols
 
 Unsigned subtraction traps when it goes below zero, in release builds too. Compare first, or use `checked_sub` or `saturating_sub`.
 
+## Worth reaching for
+
+These come from the checked examples on [blood-lang.org](https://blood-lang.org/llms.txt), which were run here on 0.0.19. Fetch `https://blood-lang.org/NAME.blood.txt` for the full source. A session's network settings may need to allow that host.
+
+| Need | Use | Example |
+|---|---|---|
+| Prove that a small state machine never reaches a bad state | `verify.Model` with `try_explore`, then assert `.Proved`. Put `verify` in `test_deps` | `airlock` |
+| Test what happens when a write fails | `provide { std.sim.SimDisk, std.sys.SimFs, .. }` and `std.sim.Disk.faults(.{ eio_at: 2, space: 0 })` | `examples` |
+| Generate random actions for a property test | `@derive(std.Draw)` on the action enum, then `random.draw<Action>()` | `shrinking` (fails on purpose) |
+| Match a small range with no `_` arm | `type Month = u8 where self >= 1 && self <= 12`. A guard such as `if n >= 1 && n <= 12` narrows a plain `u8` | `refinements` |
+| Return a borrow with no lifetime syntax | `fn longer(x: str, y: str) -> view str` | `examples` |
+| Run tasks together, race them, or cap how many run | `all`, `race`, `race_ok`, `scope(max_concurrency = 2)` | `concurrency` |
+| Rename or omit JSON fields | `@std.Json(rename: "target")`, `@std.Json(omit_empty: true)` | `derive-json` |
+| CLI with a program name and version | `cli.try_parse_env_as<Args>("name", "0.1.0")?` | `orbit` |
+| Store structs as columns | `@derive(Copy, std.SoA)`, then `Star.SoA.new()` | `derive-soa` |
+
 ## Design defaults
 
 - Put logic in pure functions. Let `main` do only wiring, messages and exit codes.
