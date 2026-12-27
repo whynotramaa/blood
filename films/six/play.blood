@@ -1,0 +1,201 @@
+/// The ball and the people. Reported facts used: Haris Rauf bowling, a ball back of a length
+/// on the stumps, room made to leg, a back-foot straight bat, and a six back over the bowler.
+/// Timings between those facts are my own staging.
+namespace bloodshot.six
+
+pub const RELEASE: f32 = -0.515
+priv const BOUNCE: f32 = -0.230
+priv const G: f32 = 9.81
+
+priv fn at(o: bloodshot.V3, x: f32, y: f32, z: f32) -> bloodshot.V3 { o.add(vv(x, y, z)) }
+
+/// Kohli's marks: a stride to leg of the line, back in the crease.
+pub const SPOT: bloodshot.V3 = bloodshot.V3 { x: 0.32, y: 0.0, z: 0.80 }
+
+pub fn kohli() -> Vec<Key> {
+    let o = SPOT
+    let stance = Pose {
+        hips: at(o, -0.13, 0.845, 0.0), hips_rot: vv(-82.0, 8.0, 0.0), chest_rot: vv(-68.0, 27.0, 0.0), head_rot: vv(-8.0, 8.0, 0.0)
+        foot_l: at(o, -0.16, ANKLE_Y, 0.22), foot_l_rot: vv(-66.0, 0.0, 0.0), foot_r: at(o, -0.14, ANKLE_Y, -0.23), foot_r_rot: vv(-92.0, 0.0, 0.0)
+        hand_l: at(o, -0.36, 1.02, -0.20), hand_r: vv(-0.05, 0.50, -0.86), face: vv(0.35, 0.80, 0.45)
+        pole_l: vv(-0.5, -0.4, 0.7), pole_r: vv(0.1, -0.7, -0.7)
+    }
+    let tap = Pose { hand_l: at(o, -0.37, 0.98, -0.18), hand_r: vv(-0.05, 0.40, -0.90), hips: at(o, -0.13, 0.838, 0.01), ..stance }
+    // Back and across to leg, tall, bat high behind him.
+    let load = Pose {
+        hips: at(o, 0.00, 0.900, -0.13), hips_rot: vv(-80.0, 3.0, 0.0), chest_rot: vv(-82.0, 10.0, -3.0), head_rot: vv(-4.0, 9.0, 0.0)
+        foot_l: at(o, -0.04, ANKLE_Y + 0.05, 0.13), foot_l_rot: vv(-50.0, 12.0, 0.0), foot_r: at(o, 0.02, ANKLE_Y, -0.33), foot_r_rot: vv(-86.0, 0.0, 0.0)
+        hand_l: at(o, -0.26, 1.24, -0.32), hand_r: vv(0.02, 0.78, -0.62), face: vv(0.30, 0.62, 0.72)
+        pole_l: vv(-0.7, 0.2, 0.6), pole_r: vv(0.0, -0.5, -0.9)
+    }
+    let drop = Pose {
+        hips: at(o, 0.00, 0.905, -0.09), hips_rot: vv(-70.0, 3.0, 0.0), chest_rot: vv(-68.0, 8.0, -4.0), head_rot: vv(-5.0, 15.0, 0.0)
+        foot_l: at(o, -0.02, ANKLE_Y + 0.03, 0.18), foot_l_rot: vv(-42.0, 12.0, 0.0), foot_r: at(o, 0.02, ANKLE_Y, -0.33), foot_r_rot: vv(-80.0, 0.0, 0.0)
+        hand_l: at(o, -0.33, 1.34, -0.02), hand_r: vv(0.00, -0.45, -0.89), face: vv(0.0, -0.89, 0.45)
+        pole_l: vv(-0.3, 0.75, 0.6), pole_r: vv(-0.1, -0.8, -0.4)
+    }
+    // Bat on ball: high front elbow, vertical blade, face opened upwards.
+    let hit = Pose {
+        hips: at(o, -0.01, 0.915, -0.04), hips_rot: vv(-56.0, 1.0, 0.0), chest_rot: vv(-48.0, 5.0, -5.0), head_rot: vv(-12.0, 21.0, 0.0)
+        foot_l: at(o, 0.00, ANKLE_Y + 0.03, 0.20), foot_l_rot: vv(-32.0, 14.0, 0.0), foot_r: at(o, 0.02, ANKLE_Y + 0.012, -0.32), foot_r_rot: vv(-70.0, 5.0, 0.0)
+        hand_l: at(o, -0.33, 1.475, 0.27), hand_r: vv(-0.03, -0.90, 0.43), face: vv(0.03, 0.43, 0.90)
+        pole_l: vv(-0.15, 0.85, 0.55), pole_r: vv(-0.35, -0.9, 0.1)
+    }
+    let rise = Pose {
+        hips: at(o, 0.00, 0.925, -0.02), hips_rot: vv(-46.0, -1.0, 0.0), chest_rot: vv(-34.0, 1.0, -5.0), head_rot: vv(-8.0, 6.0, 0.0)
+        foot_l: at(o, 0.02, ANKLE_Y + 0.05, 0.22), foot_l_rot: vv(-24.0, 14.0, 0.0), foot_r: at(o, 0.02, ANKLE_Y + 0.025, -0.31), foot_r_rot: vv(-60.0, 10.0, 0.0)
+        hand_l: at(o, -0.22, 1.60, 0.40), hand_r: vv(0.0, 0.18, 0.98), face: vv(0.02, 0.98, -0.18)
+        pole_l: vv(0.30, 0.55, 0.60), pole_r: vv(-0.65, -0.7, 0.2)
+    }
+    // The held finish: hands by the helmet, blade upright, still on the back foot.
+    let hold = Pose {
+        hips: at(o, 0.00, 0.925, -0.02), hips_rot: vv(-42.0, -2.0, 0.0), chest_rot: vv(-28.0, -3.0, -4.0), head_rot: vv(-2.0, -9.0, 0.0)
+        foot_l: at(o, 0.02, ANKLE_Y + 0.03, 0.23), foot_l_rot: vv(-22.0, 10.0, 0.0), foot_r: at(o, 0.02, ANKLE_Y + 0.02, -0.31), foot_r_rot: vv(-56.0, 8.0, 0.0)
+        hand_l: at(o, -0.17, 1.63, 0.33), hand_r: vv(0.10, 0.90, 0.42), face: vv(0.05, 0.42, -0.90)
+        pole_l: vv(0.45, 0.35, 0.60), pole_r: vv(-0.75, -0.55, 0.2)
+    }
+    let watch = Pose {
+        hips: at(o, 0.00, 0.915, 0.00), hips_rot: vv(-36.0, -1.0, 0.0), chest_rot: vv(-20.0, -4.0, -2.0), head_rot: vv(2.0, -17.0, 0.0)
+        foot_l: at(o, 0.02, ANKLE_Y, 0.24), foot_l_rot: vv(-20.0, 0.0, 0.0), foot_r: at(o, 0.02, ANKLE_Y, -0.30), foot_r_rot: vv(-54.0, 0.0, 0.0)
+        hand_l: at(o, -0.18, 1.56, 0.33), hand_r: vv(0.12, 0.92, 0.36), face: vv(0.05, 0.36, -0.92), ..hold
+    }
+    let settle = Pose { hand_l: at(o, -0.19, 1.47, 0.34), hand_r: vv(0.10, 0.93, 0.34), chest_rot: vv(-14.0, -5.0, 0.0), head_rot: vv(4.0, -19.0, 0.0), ..watch }
+    [
+        Key { t: -1.60, p: stance }, Key { t: -1.05, p: tap }, Key { t: -0.62, p: stance }, Key { t: -0.24, p: load }, Key { t: -0.075, p: drop }
+        Key { t: 0.0, p: hit }, Key { t: 0.085, p: rise }, Key { t: 0.22, p: hold }, Key { t: 0.90, p: watch }, Key { t: 2.60, p: settle }
+    ]
+}
+
+/// Haris Rauf: gather, front-foot landing, release, and the turn to watch it go.
+pub fn rauf() -> Vec<Key> {
+    let x: f32 = -0.62
+    let back: f32 = 180.0
+    let run = Pose {
+        hips: vv(x, 0.93, 24.2), hips_rot: vv(back, 10.0, 0.0), chest_rot: vv(back, 14.0, 0.0), head_rot: vv(back, 4.0, 0.0)
+        foot_l: vv(x - 0.08, 0.42, 24.7), foot_l_rot: vv(back, 60.0, 0.0), foot_r: vv(x + 0.08, ANKLE_Y, 24.0), foot_r_rot: vv(back, 0.0, 0.0)
+        hand_l: vv(x - 0.30, 1.15, 23.8), hand_r: vv(x + 0.30, 1.02, 24.35), face: vv(0.0, 0.0, 1.0)
+        pole_l: vv(-0.5, -0.5, 0.6), pole_r: vv(0.5, -0.4, 0.8)
+    }
+    let gather = Pose {
+        hips: vv(x, 1.08, 22.1), hips_rot: vv(back + 40.0, 0.0, 0.0), chest_rot: vv(back + 62.0, -6.0, 0.0), head_rot: vv(back, 2.0, 0.0)
+        foot_l: vv(x - 0.10, 0.62, 21.75), foot_l_rot: vv(back, 20.0, 0.0), foot_r: vv(x + 0.08, 0.32, 22.4), foot_r_rot: vv(back + 40.0, 40.0, 0.0)
+        hand_l: vv(x - 0.12, 1.92, 21.8), hand_r: vv(x + 0.10, 1.38, 22.1), ..run
+    }
+    let plant = Pose {
+        hips: vv(x, 0.94, 20.4), hips_rot: vv(back + 62.0, -4.0, 0.0), chest_rot: vv(back + 82.0, -14.0, 0.0), head_rot: vv(back, 0.0, 0.0)
+        foot_l: vv(x - 0.12, 0.60, 19.7), foot_l_rot: vv(back, -20.0, 0.0), foot_r: vv(x + 0.05, ANKLE_Y, 20.75), foot_r_rot: vv(back + 70.0, 0.0, 0.0)
+        hand_l: vv(x - 0.10, 1.95, 19.95), hand_r: vv(x + 0.12, 1.02, 21.0), ..run
+    }
+    let coil = Pose {
+        hips: vv(x, 0.90, 19.45), hips_rot: vv(back + 30.0, 0.0, 0.0), chest_rot: vv(back + 40.0, -8.0, 6.0), head_rot: vv(back, 0.0, 0.0)
+        foot_l: vv(x - 0.04, ANKLE_Y, 18.72), foot_l_rot: vv(back, 0.0, 0.0), foot_r: vv(x + 0.05, 0.14, 20.6), foot_r_rot: vv(back + 40.0, 40.0, 0.0)
+        hand_l: vv(x - 0.34, 1.30, 19.0), hand_r: vv(x + 0.24, 1.55, 20.0), ..run
+    }
+    let release = Pose {
+        hips: vv(x, 0.93, 18.95), hips_rot: vv(back, 10.0, 0.0), chest_rot: vv(back - 8.0, 22.0, 12.0), head_rot: vv(back, 12.0, 0.0)
+        foot_l: vv(x - 0.04, ANKLE_Y, 18.70), foot_l_rot: vv(back, 0.0, 0.0), foot_r: vv(x + 0.12, 0.30, 19.9), foot_r_rot: vv(back + 10.0, 60.0, 0.0)
+        hand_l: vv(x - 0.34, 1.05, 18.95), hand_r: vv(x + 0.24, 2.04, 18.50), pole_r: vv(0.8, 0.3, 0.4), ..run
+    }
+    let follow = Pose {
+        hips: vv(x, 0.86, 17.95), hips_rot: vv(back - 30.0, 26.0, 0.0), chest_rot: vv(back - 48.0, 46.0, 0.0), head_rot: vv(back, 14.0, 0.0)
+        foot_l: vv(x - 0.04, ANKLE_Y + 0.04, 18.55), foot_l_rot: vv(back, 30.0, 0.0), foot_r: vv(x + 0.10, ANKLE_Y, 17.35), foot_r_rot: vv(back, 0.0, 0.0)
+        hand_l: vv(x - 0.10, 1.05, 18.35), hand_r: vv(x - 0.40, 0.72, 17.75), pole_r: vv(0.4, 0.2, -0.6), ..run
+    }
+    let step = Pose {
+        hips: vv(x - 0.15, 0.89, 16.9), hips_rot: vv(back - 12.0, 10.0, 0.0), chest_rot: vv(back - 14.0, 16.0, 0.0), head_rot: vv(back, -8.0, 0.0)
+        foot_l: vv(x - 0.26, ANKLE_Y, 16.55), foot_l_rot: vv(back, 0.0, 0.0), foot_r: vv(x + 0.02, ANKLE_Y + 0.05, 17.25), foot_r_rot: vv(back, 25.0, 0.0)
+        hand_l: vv(x - 0.46, 0.95, 16.75), hand_r: vv(x + 0.22, 0.95, 16.75), pole_r: vv(0.5, -0.3, 0.6), ..run
+    }
+    // He looks up as it goes over his head, then turns after it.
+    let look = Pose {
+        hips: vv(x - 0.18, 0.905, 16.5), hips_rot: vv(back + 50.0, 0.0, 0.0), chest_rot: vv(back + 80.0, -4.0, 0.0), head_rot: vv(back + 118.0, -30.0, 0.0)
+        foot_l: vv(x - 0.26, ANKLE_Y, 16.45), foot_l_rot: vv(back + 30.0, 0.0, 0.0), foot_r: vv(x - 0.02, ANKLE_Y, 16.70), foot_r_rot: vv(back + 70.0, 0.0, 0.0)
+        hand_l: vv(x - 0.10, 0.90, 16.15), hand_r: vv(x - 0.22, 0.90, 16.90), pole_l: vv(-0.1, -0.4, -0.8), pole_r: vv(0.0, -0.4, 0.8), ..run
+    }
+    let slump = Pose {
+        hips: vv(x - 0.18, 0.90, 16.55), hips_rot: vv(back + 150.0, 0.0, 0.0), chest_rot: vv(back + 170.0, 4.0, 0.0), head_rot: vv(back + 180.0, -22.0, 0.0)
+        foot_l: vv(x - 0.06, ANKLE_Y, 16.50), foot_l_rot: vv(back + 150.0, 0.0, 0.0), foot_r: vv(x - 0.32, ANKLE_Y, 16.62), foot_r_rot: vv(back + 170.0, 0.0, 0.0)
+        hand_l: vv(x + 0.10, 0.92, 16.62), hand_r: vv(x - 0.46, 0.92, 16.62), pole_l: vv(0.8, -0.2, -0.5), pole_r: vv(-0.8, -0.2, -0.5), ..run
+    }
+    [
+        Key { t: -1.45, p: run }, Key { t: -1.08, p: gather }, Key { t: -0.80, p: plant }, Key { t: -0.625, p: coil }, Key { t: RELEASE, p: release }
+        Key { t: -0.30, p: follow }, Key { t: 0.06, p: step }, Key { t: 0.60, p: look }, Key { t: 1.40, p: slump }
+    ]
+}
+
+/// The non-striker backs up from the far end, bat in his right hand.
+pub fn partner() -> Vec<Key> {
+    let a = Pose {
+        hips: vv(1.75, 0.90, 19.3), hips_rot: vv(196.0, 10.0, 0.0), chest_rot: vv(200.0, 18.0, 0.0), head_rot: vv(190.0, 4.0, 0.0)
+        foot_l: vv(1.62, ANKLE_Y, 18.95), foot_l_rot: vv(190.0, 0.0, 0.0), foot_r: vv(1.88, ANKLE_Y, 19.6), foot_r_rot: vv(200.0, 10.0, 0.0)
+        hand_l: vv(1.42, 1.0, 19.0), hand_r: vv(2.05, 0.92, 19.15), face: vv(0.0, 0.0, 1.0), pole_l: vv(-0.5, -0.4, 0.6), pole_r: vv(0.5, -0.3, 0.7)
+    }
+    let b = Pose {
+        hips: vv(1.70, 0.90, 17.4), hips_rot: vv(184.0, 8.0, 0.0), chest_rot: vv(186.0, 10.0, 0.0), head_rot: vv(185.0, -14.0, 0.0)
+        foot_l: vv(1.60, ANKLE_Y, 17.6), foot_l_rot: vv(182.0, 10.0, 0.0), foot_r: vv(1.82, ANKLE_Y, 17.1), foot_r_rot: vv(186.0, 0.0, 0.0)
+        hand_l: vv(1.40, 1.05, 17.2), hand_r: vv(2.02, 0.95, 17.3), ..a
+    }
+    let c = Pose {
+        hips: vv(1.66, 0.92, 16.6), hips_rot: vv(230.0, 0.0, 0.0), chest_rot: vv(250.0, -4.0, 0.0), head_rot: vv(300.0, -26.0, 0.0)
+        foot_l: vv(1.58, ANKLE_Y, 16.48), foot_l_rot: vv(220.0, 0.0, 0.0), foot_r: vv(1.74, ANKLE_Y, 16.80), foot_r_rot: vv(240.0, 0.0, 0.0)
+        hand_l: vv(1.40, 1.62, 16.35), hand_r: vv(1.55, 1.72, 16.85), pole_l: vv(-0.3, -0.8, -0.4), pole_r: vv(-0.3, -0.8, 0.4), ..a
+    }
+    [Key { t: -0.60, p: a }, Key { t: 0.25, p: b }, Key { t: 1.10, p: c }]
+}
+
+pub fn keeper() -> Vec<Key> {
+    let z: f32 = -11.5
+    let a = Pose {
+        hips: vv(-0.45, 0.62, z), hips_rot: vv(0.0, 30.0, 0.0), chest_rot: vv(0.0, 42.0, 0.0), head_rot: vv(0.0, 2.0, 0.0)
+        foot_l: vv(-0.20, ANKLE_Y, z), foot_l_rot: vv(18.0, 0.0, 0.0), foot_r: vv(-0.70, ANKLE_Y, z), foot_r_rot: vv(-18.0, 0.0, 0.0)
+        hand_l: vv(-0.38, 0.52, z + 0.44), hand_r: vv(-0.52, 0.52, z + 0.44), face: vv(0.0, 0.0, 1.0), pole_l: vv(0.7, -0.5, -0.2), pole_r: vv(-0.7, -0.5, -0.2)
+    }
+    let b = Pose {
+        hips: vv(-0.42, 0.88, z), hips_rot: vv(0.0, 8.0, 0.0), chest_rot: vv(4.0, 6.0, 0.0), head_rot: vv(4.0, -14.0, 0.0)
+        hand_l: vv(-0.15, 0.94, z + 0.22), hand_r: vv(-0.70, 0.94, z + 0.22), ..a
+    }
+    [Key { t: -0.25, p: a }, Key { t: 0.45, p: b }]
+}
+
+/// A standing figure, turned by `yaw`, for the umpire and the deep fielders.
+pub fn standing(x: f32, z: f32, yaw: f32, crouch: f32) -> Pose {
+    let r = euler(vv(yaw, 0.0, 0.0))
+    let o = vv(x, 0.0, z)
+    Pose {
+        hips: r.vector(vv(0.0, 0.91 - 0.16 * crouch, -0.08 * crouch)).add(o), hips_rot: vv(yaw, 20.0 * crouch, 0.0), chest_rot: vv(yaw, 32.0 * crouch, 0.0), head_rot: vv(yaw, 0.0, 0.0)
+        foot_l: r.vector(vv(0.13 + 0.12 * crouch, ANKLE_Y, 0.02)).add(o), foot_l_rot: vv(yaw + 14.0, 0.0, 0.0), foot_r: r.vector(vv(-0.13 - 0.12 * crouch, ANKLE_Y, 0.0)).add(o), foot_r_rot: vv(yaw - 14.0, 0.0, 0.0)
+        hand_l: r.vector(vv(0.27, 0.90 - 0.18 * crouch, 0.10 + 0.30 * crouch)).add(o), hand_r: r.vector(vv(-0.27, 0.90 - 0.18 * crouch, 0.10 + 0.30 * crouch)).add(o), face: vv(0.0, 0.0, 1.0)
+        pole_l: r.vector(vv(0.6, 0.0, -0.7)), pole_r: r.vector(vv(-0.6, 0.0, -0.7))
+    }
+}
+
+/// Where the middle of the blade meets the ball at time zero.
+pub fn contact() -> bloodshot.V3 {
+    let p = pose_at(kohli(), 0.0)
+    let f = frame_y(p.hand_l, p.hand_r, p.face)
+    f.point(vv(0.0, 0.665, 0.018 + 0.0362))
+}
+
+pub fn ball_at(t: f32, hit: bloodshot.V3) -> bloodshot.V3 {
+    let from = vv(-0.38, 2.14, 18.42)
+    let pitch = vv(-0.12, 0.0362, 7.9)
+    if t < BOUNCE {
+        // Released in flight, then dropping on to the bounce.
+        let s = t - RELEASE
+        let d = BOUNCE - RELEASE
+        let v = pitch.sub(from).mul(1.0 / d).add(vv(0.0, 0.5 * G * d, 0.0))
+        return from.add(v.mul(s)).add(vv(0.0, -0.5 * G * s * s, 0.0))
+    }
+    if t < 0.0 {
+        let s = t - BOUNCE
+        let d = -BOUNCE
+        let v = hit.sub(pitch).mul(1.0 / d).add(vv(0.0, 0.5 * G * d, 0.0))
+        return pitch.add(v.mul(s)).add(vv(0.0, -0.5 * G * s * s, 0.0))
+    }
+    // 33 m/s at 38 degrees with air drag: about ninety metres.
+    let k: f32 = 0.085
+    let e = (1.0 - std.f32.exp(-k * t)) / k
+    let out = 33.0 * 0.788 * e
+    let up = 33.0 * 0.616 * e - 0.5 * G * t * t * (1.0 - 0.02 * t)
+    hit.add(vv(out * 0.050, up, out * 0.9987))
+}

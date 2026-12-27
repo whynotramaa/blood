@@ -1,0 +1,466 @@
+/// Six. A cinematic study of Virat Kohli's straight six off Haris Rauf, Melbourne, 23 October 2022.
+/// Four original camera set-ups, one speed ramp. One unit is a metre; f60 is the bat on the ball's approach.
+namespace bloodshot.six
+
+priv const FPS: u32 = 24u32
+priv const CUT_B: f32 = 2.5
+priv const CUT_C: f32 = 6.5
+priv const CUT_D: f32 = 8.5
+priv const END: f32 = 12.0
+
+priv const INDIA: Kit = Kit {
+    shirt: bloodshot.V3 { x: 0.030, y: 0.215, z: 0.680 }, side: bloodshot.V3 { x: 0.010, y: 0.045, z: 0.270 }
+    trim: bloodshot.V3 { x: 0.930, y: 0.270, z: 0.030 }, legs: bloodshot.V3 { x: 0.012, y: 0.075, z: 0.360 }
+    skin: bloodshot.V3 { x: 0.420, y: 0.225, z: 0.125 }
+}
+priv const PAKISTAN: Kit = Kit {
+    shirt: bloodshot.V3 { x: 0.010, y: 0.200, z: 0.075 }, side: bloodshot.V3 { x: 0.120, y: 0.420, z: 0.050 }
+    trim: bloodshot.V3 { x: 0.600, y: 0.640, z: 0.100 }, legs: bloodshot.V3 { x: 0.008, y: 0.120, z: 0.050 }
+    skin: bloodshot.V3 { x: 0.400, y: 0.225, z: 0.135 }
+}
+priv const OFFICIAL: Kit = Kit {
+    shirt: bloodshot.V3 { x: 0.42, y: 0.05, z: 0.06 }, side: bloodshot.V3 { x: 0.10, y: 0.02, z: 0.03 }
+    trim: bloodshot.V3 { x: 0.05, y: 0.05, z: 0.06 }, legs: bloodshot.V3 { x: 0.012, y: 0.012, z: 0.015 }
+    skin: bloodshot.V3 { x: 0.42, y: 0.24, z: 0.15 }
+}
+
+priv struct Actor {
+    body: bloodshot.MeshId
+    keys: Vec<Key>
+}
+
+priv struct Film {
+    kohli: Actor
+    back: bloodshot.MeshId
+    back_map: bloodshot.Map3D
+    rauf: Actor
+    partner: Actor
+    keeper: Actor
+    head_k: bloodshot.MeshId
+    head_r: bloodshot.MeshId
+    eye: bloodshot.MeshId
+    iris: bloodshot.MeshId
+    helmet: bloodshot.MeshId
+    grille: bloodshot.MeshId
+    cap: bloodshot.MeshId
+    pad: bloodshot.MeshId
+    shoe: bloodshot.MeshId
+    bat: bloodshot.MeshId
+    handle: bloodshot.MeshId
+    glove: bloodshot.MeshId
+    hand: bloodshot.MeshId
+    cuff: bloodshot.MeshId
+    ball: bloodshot.MeshId
+    wicket: bloodshot.MeshId
+    extras: bloodshot.MeshId
+    field: bloodshot.MeshId
+    strip: bloodshot.MeshId
+    stands: bloodshot.MeshId
+    ribbons: bloodshot.MeshId
+    boards: bloodshot.MeshId
+    rope: bloodshot.MeshId
+    crowd: Vec<bloodshot.MeshId>
+    masts: bloodshot.MeshId
+    lamps: bloodshot.MeshId
+    screen: bloodshot.MeshId
+    panel: bloodshot.MeshId
+    turf: bloodshot.Map3D
+    clay: bloodshot.Map3D
+    hit: bloodshot.V3
+}
+
+/// Smooth monotone map through (film, world) times.
+priv fn ramp(k: [(f32, f32)], t: f32) -> f32 {
+    let n = k.len
+    let i: u64 = 0
+    while i + 2 < n && k[i + 1].0 < t { i += 1 }
+    let (x0, y0) = k[i]
+    let (x1, y1) = k[i + 1]
+    let h = x1 - x0
+    let s = (y1 - y0) / h
+    let sa = if i == 0 { s } else { (y0 - k[i - 1].1) / (x0 - k[i - 1].0) }
+    let sb = if i + 2 == n { s } else { (k[i + 2].1 - y1) / (k[i + 2].0 - x1) }
+    // Harmonic means keep time running forwards.
+    let ma = 2.0 * sa * s / (sa + s)
+    let mb = 2.0 * sb * s / (sb + s)
+    let u = std.f32.clamp((t - x0) / h, 0.0, 1.0)
+    let v = u * u
+    let w = v * u
+    y0 * (2.0 * w - 3.0 * v + 1.0) + y1 * (3.0 * v - 2.0 * w) + h * (ma * (w - 2.0 * v + u) + mb * (w - v))
+}
+
+priv fn world_time(t: f32) -> f32 {
+    if t < CUT_B { return ramp([(0.0, -1.34), (1.1, -0.84), (1.9, -0.55), (CUT_B, -0.40)], t) }
+    if t < CUT_C { return ramp([(CUT_B, -0.262), (3.4, -0.072), (4.3, -0.012), (4.75, 0.010), (5.4, 0.070), (CUT_C, 0.260)], t) }
+    if t < CUT_D { return ramp([(CUT_C, 0.030), (7.1, 0.200), (CUT_D, 0.560)], t) }
+    ramp([(CUT_D, 0.42), (10.0, 1.35), (END, 3.10)], t)
+}
+
+/// World times at shutter open and close. An exposure never straddles a cut.
+priv fn exposure(t: f32, dt: f32) -> (f32, f32) {
+    let t1 = t + dt
+    let same = (t < CUT_B) == (t1 < CUT_B) && (t < CUT_C) == (t1 < CUT_C) && (t < CUT_D) == (t1 < CUT_D)
+    let w0 = world_time(t)
+    (w0, if same { world_time(t1) } else { w0 + 0.0001 })
+}
+
+priv fn camera(t: f32) -> bloodshot.Camera3D {
+    if t < CUT_B {
+        // Over his right shoulder, low, pushing in as the bowler loads.
+        let u = t / CUT_B
+        let eye = vv(-0.62 + 0.10 * u, 1.18 + 0.05 * u, -3.10 + 0.55 * u)
+        let aim = vv(-0.20, 1.12, 6.0)
+        let near = 0.80 - eye.z
+        let focus = near + (19.0 - eye.z - near) * smooth(0.40, 1.50, t)
+        return bloodshot.Camera3D { roll_deg: -0.6, ..bloodshot.Camera3D.photograph(eye, aim, focus, 0.024, 0.040, 2.0) }
+    }
+    if t < CUT_C {
+        // Square on the off side: the whole stroke in profile, drifting with the bat.
+        let u = smooth(CUT_B, CUT_C, t)
+        let eye = vv(-8.6 + 1.1 * u, 0.86 - 0.14 * u, 2.95 - 0.75 * u)
+        let aim = vv(0.10, 1.10 + 0.12 * smooth(4.6, 6.2, t), 1.05 + 0.06 * u)
+        let face = vv(0.15, 1.2, 0.95).sub(eye)
+        return bloodshot.Camera3D.photograph(eye, aim, face.dot(aim.sub(eye).unit()), 0.024, 0.085, 1.4)
+    }
+    if t < CUT_D {
+        // On the pitch, looking up at him while the ball goes over the lens.
+        let u = (t - CUT_C) / (CUT_D - CUT_C)
+        let eye = vv(-0.95 + 0.12 * u, 0.34 + 0.03 * u, 4.55 - 0.45 * u)
+        let aim = vv(0.05, 1.34 + 0.10 * u, 0.85)
+        let shake = 0.006 * std.f32.exp(-std.f32.abs(t - 6.98) * 9.0)
+        let e = eye.add(vv(shake * std.f32.sin(t * 71.0), shake * std.f32.sin(t * 83.0 + 1.0), 0.0))
+        return bloodshot.Camera3D { roll_deg: 1.2, ..bloodshot.Camera3D.photograph(e, aim, vv(0.12, 1.35, 1.0).sub(e).dot(aim.sub(e).unit()), 0.024, 0.033, 1.4) }
+    }
+    // Behind the number, rising as the ball climbs into the lights.
+    let u = smooth(CUT_D - 0.6, END + 0.5, t)
+    let eye = vv(1.05 - 0.45 * u, 0.80 + 0.75 * u, -2.35 - 0.95 * u)
+    let aim = vv(0.10 + 0.05 * u, 1.55 + 1.95 * u, 6.0)
+    let near = 0.8 - eye.z
+    let focus = near + 26.0 * smooth(9.4, 11.2, t)
+    bloodshot.Camera3D.photograph(eye, aim, focus, 0.024, 0.028, 2.0)
+}
+
+priv fn cloth(k: bloodshot.V3) -> bloodshot.Material3D {
+    bloodshot.Material3D { albedo: k, roughness: 0.86, base_ior: 1.4 }
+}
+priv fn gloss(k: bloodshot.V3, r: f32) -> bloodshot.Material3D { bloodshot.Material3D { albedo: k, roughness: r } }
+
+priv const ONE: bloodshot.V3 = bloodshot.V3 { x: 1.0, y: 1.0, z: 1.0 }
+priv const WHITE: bloodshot.V3 = bloodshot.V3 { x: 0.80, y: 0.80, z: 0.78 }
+
+priv fn put(mut s: bloodshot.Scene3D, id: bloodshot.MeshId, a: bloodshot.Transform3D, b: bloodshot.Transform3D, m: bloodshot.Material3D) {
+    s.moving_instance_trs(id, a, b, m)
+}
+
+priv fn act(who: Actor, mut s: bloodshot.Scene3D, w0: f32, w1: f32, batting: bool) -> (Skeleton, Skeleton) {
+    let a = solve(pose_at(who.keys, w0), batting)
+    let b = solve(pose_at(who.keys, w1), batting)
+    s.instance(who.body, bloodshot.Transform3D {}, cloth(ONE))
+    (a, b)
+}
+
+priv fn face(f: Film, mut s: bloodshot.Scene3D, head: bloodshot.MeshId, a: bloodshot.Transform3D, b: bloodshot.Transform3D) {
+    put(mut s, head, a, b, bloodshot.Material3D { albedo: ONE, roughness: 0.50, subsurface: 0.0010 })
+    for x in [-0.031f32, 0.031] {
+        let e = bloodshot.Transform3D.at(vv(x, 0.0075, 0.0745))
+        let i = bloodshot.Transform3D.at(vv(x, 0.0065, 0.0790))
+        put(mut s, f.eye, bloodshot.Transform3D.compose(a, e), bloodshot.Transform3D.compose(b, e), gloss(vv(0.62, 0.58, 0.54), 0.12))
+        put(mut s, f.iris, bloodshot.Transform3D.compose(a, i), bloodshot.Transform3D.compose(b, i), gloss(vv(0.018, 0.010, 0.006), 0.06))
+    }
+}
+
+priv fn feet(f: Film, mut s: bloodshot.Scene3D, a: Skeleton, b: Skeleton, padded: bool, pad: bloodshot.V3) {
+    put(mut s, f.shoe, a.foot_l, b.foot_l, gloss(WHITE, 0.55))
+    put(mut s, f.shoe, a.foot_r, b.foot_r, gloss(WHITE, 0.55))
+    if padded {
+        put(mut s, f.pad, a.shin_l, b.shin_l, gloss(pad, 0.50))
+        put(mut s, f.pad, a.shin_r, b.shin_r, gloss(pad, 0.50))
+    }
+}
+
+priv fn expose(f: Film, mut s: bloodshot.Scene3D, t: f32, dt: f32) {
+    let (w0, w1) = exposure(t, dt)
+    let c0 = camera(t)
+    let c1 = if w1 - w0 > 0.00011 { camera(t + dt) } else { c0 }
+    let shot: u64 = if t < CUT_B { 0 } else if t < CUT_C { 1 } else if t < CUT_D { 2 } else { 3 }
+    s.begin_shutter(c0, c1, bloodshot.Trace3D {
+        spp: 48u32, bounces: 3u32, denoise_passes: 3u32, coverage_filter: 0.6, firefly_limit: 1.5
+        environment: vv(0.020, 0.026, 0.040), zenith: vv(0.004, 0.006, 0.012), exposure: 1.0
+        fog: bloodshot.Fog { density: 0.0034, color: vv(0.022, 0.034, 0.052), start_m: 4.0, max_opacity: 0.55 }
+    })
+
+    // Six towers. Each set-up is lit from behind the subject, with the near lamps held down.
+    let power: [[f32; 6]; 4] = [
+        [2.10, 0.00, 0.16, 0.00, 0.55, 2.30]
+        [2.20, 2.60, 0.90, 0.00, 0.00, 0.95]
+        [0.00, 1.50, 2.70, 1.70, 0.00, 0.38]
+        [2.20, 0.00, 0.20, 0.00, 0.80, 2.10]
+    ]
+    for i in 0u64..6 {
+        let p = tower_at(i)
+        let d = p.sub(vv(0.0, 1.0, 1.0))
+        if power[shot][i] == 0.0 { continue }
+        let e = power[shot][i] * d.dot(d) * std.f32.PI
+        s.area_light(f.panel, p.add(d.unit().mul(-3.0)), vv(0.0, 1.0, 1.0), vv(0.0, 1.0, 0.0), 16.0, 12.0, vv(e, e * 0.97, e * 0.90))
+    }
+
+    // A large soft bounce by the lens opens the shadows under the peak.
+    if shot == 1 || shot == 2 {
+        let at = if shot == 1 { vv(-6.0, 1.0, 5.2) } else { vv(-1.9, 0.5, 5.6) }
+        let face_at = vv(0.1, 1.5, 0.9)
+        let d = at.sub(face_at)
+        let e = (if shot == 1 { 0.24 } else { 0.75 }) * d.dot(d) * std.f32.PI
+        s.area_light(f.panel, at, face_at, vv(0.0, 1.0, 0.0), 2.6, 1.6, vv(e, e * 0.93, e * 0.82))
+    }
+
+    let id = bloodshot.Transform3D {}
+    s.instance(f.field, id, bloodshot.Material3D { albedo_map: f.turf, albedo: ONE, roughness: 0.92 })
+    s.instance(f.strip, bloodshot.Transform3D.at(vv(0.0, 0.004, 0.0)), bloodshot.Material3D { albedo_map: f.clay, albedo: ONE, roughness: 0.80 })
+    s.instance(f.stands, id, gloss(vv(0.045, 0.050, 0.060), 0.7))
+    s.instance(f.masts, id, gloss(vv(0.022, 0.024, 0.028), 0.7))
+    s.instance(f.rope, id, gloss(WHITE, 0.6))
+    s.instance(f.screen, id, gloss(vv(0.006, 0.006, 0.007), 0.9))
+    s.instance(f.lamps, id, bloodshot.Material3D { albedo: vv(0.0, 0.0, 0.0), emission: vv(6.0, 5.8, 5.3) })
+    let win = smooth(0.35, 0.9, w0)
+    s.instance(f.ribbons, id, bloodshot.Material3D { albedo: vv(0.02, 0.02, 0.02), emission: vv(0.015, 0.045, 0.16).lerp(vv(0.55, 0.20, 0.04), win) })
+    s.instance(f.boards, id, bloodshot.Material3D { albedo: vv(0.02, 0.02, 0.02), emission: vv(0.03, 0.08, 0.27).lerp(vv(0.80, 0.32, 0.07), win) })
+    for i in 0..f.crowd.len() {
+        let up = smooth(0.45, 1.0, w0)
+        let hop = up * 0.34 * std.f32.abs(std.f32.sin(w0 * 7.4 + i.to_f32() * 2.1))
+        s.instance(f.crowd[i], bloodshot.Transform3D.at(vv(0.0, hop + 0.16 * up, 0.0)), gloss(ONE, 0.9))
+    }
+    s.instance(f.extras, id, gloss(ONE, 0.85))
+    for z in [0.0f32, PITCH] {
+        s.instance(f.wicket, bloodshot.Transform3D.at(vv(0.0, 0.0, z)), bloodshot.Material3D { albedo: vv(0.62, 0.40, 0.16), roughness: 0.32, clearcoat: 0.5, coat_roughness: 0.15 })
+    }
+
+    // Kohli.
+    let (a, b) = act(f.kohli, mut s, w0, w1, true)
+    s.instance(f.back, id, bloodshot.Material3D { albedo: ONE, albedo_map: f.back_map, roughness: 0.86, base_ior: 1.4 })
+    let navy = vv(0.006, 0.020, 0.115)
+    face(f, mut s, f.head_k, a.head, b.head)
+    put(mut s, f.helmet, a.head, b.head, bloodshot.Material3D { albedo: navy, roughness: 0.42, clearcoat: 0.6, coat_roughness: 0.22 })
+    put(mut s, f.grille, a.head, b.head, bloodshot.Material3D { albedo: vv(0.42, 0.43, 0.45), metallic: 1.0, roughness: 0.28 })
+    feet(f, mut s, a, b, true, vv(0.020, 0.110, 0.480))
+    put(mut s, f.bat, a.bat, b.bat, bloodshot.Material3D { albedo: vv(0.66, 0.47, 0.27), roughness: 0.44, clearcoat: 0.25, coat_roughness: 0.3 })
+    put(mut s, f.handle, a.bat, b.bat, gloss(vv(0.72, 0.72, 0.70), 0.6))
+    put(mut s, f.glove, a.glove_l, b.glove_l, gloss(WHITE, 0.62))
+    put(mut s, f.glove, a.glove_r, b.glove_r, gloss(WHITE, 0.62))
+    put(mut s, f.cuff, a.cuff_l, b.cuff_l, gloss(vv(0.02, 0.12, 0.52), 0.7))
+    put(mut s, f.cuff, a.cuff_r, b.cuff_r, gloss(vv(0.02, 0.12, 0.52), 0.7))
+
+    // Rauf, bare-headed.
+    let (ra, rb) = act(f.rauf, mut s, w0, w1, false)
+    face(f, mut s, f.head_r, ra.head, rb.head)
+    feet(f, mut s, ra, rb, false, navy)
+    let bare = bloodshot.Material3D { albedo: PAKISTAN.skin, roughness: 0.52 }
+    put(mut s, f.hand, ra.cuff_l, rb.cuff_l, bare)
+    put(mut s, f.hand, ra.cuff_r, rb.cuff_r, bare)
+
+    // Hardik Pandya at the other end, and the keeper behind the lens.
+    let (pa, pb) = act(f.partner, mut s, w0, w1, false)
+    face(f, mut s, f.head_r, pa.head, pb.head)
+    put(mut s, f.helmet, pa.head, pb.head, bloodshot.Material3D { albedo: navy, roughness: 0.42, clearcoat: 0.6, coat_roughness: 0.22 })
+    put(mut s, f.grille, pa.head, pb.head, bloodshot.Material3D { albedo: vv(0.42, 0.43, 0.45), metallic: 1.0, roughness: 0.28 })
+    feet(f, mut s, pa, pb, true, vv(0.020, 0.110, 0.480))
+    let palm = bloodshot.Transform3D { x: vv(0.0, 0.0, 1.0), y: vv(1.0, 0.0, 0.0), z: vv(0.0, 1.0, 0.0), origin: vv(0.0, 0.05, 0.0) }
+    for (ca, cb) in [(pa.cuff_l, pb.cuff_l), (pa.cuff_r, pb.cuff_r)] {
+        put(mut s, f.glove, bloodshot.Transform3D.compose(ca, palm), bloodshot.Transform3D.compose(cb, palm), gloss(WHITE, 0.62))
+    }
+    put(mut s, f.bat, bloodshot.Transform3D.compose(pa.cuff_r, palm), bloodshot.Transform3D.compose(pb.cuff_r, palm), gloss(vv(0.66, 0.47, 0.27), 0.45))
+
+    let (ka, kb) = act(f.keeper, mut s, w0, w1, false)
+    face(f, mut s, f.head_r, ka.head, kb.head)
+    put(mut s, f.cap, ka.head, kb.head, gloss(PAKISTAN.shirt, 0.8))
+    feet(f, mut s, ka, kb, true, vv(0.03, 0.26, 0.11))
+    for (ca, cb) in [(ka.cuff_l, kb.cuff_l), (ka.cuff_r, kb.cuff_r)] {
+        let big = bloodshot.Transform3D { x: vv(1.35, 0.0, 0.0), y: vv(0.0, 1.2, 0.0), z: vv(0.0, 0.0, 1.9) }
+        put(mut s, f.hand, bloodshot.Transform3D.compose(ca, big), bloodshot.Transform3D.compose(cb, big), gloss(vv(0.60, 0.62, 0.10), 0.6))
+    }
+
+    // The ball sits in the bowler's fingers until he lets it go.
+    let held = ra.cuff_r.point(vv(0.0, 0.165, 0.030))
+    let held1 = rb.cuff_r.point(vv(0.0, 0.165, 0.030))
+    let k0 = smooth(RELEASE - 0.012, RELEASE + 0.006, w0)
+    let k1 = smooth(RELEASE - 0.012, RELEASE + 0.006, w1)
+    let p0 = held.lerp(ball_at(std.f32.max(w0, RELEASE), f.hit), k0)
+    let p1 = held1.lerp(ball_at(std.f32.max(w1, RELEASE), f.hit), k1)
+    let spin0 = euler(vv(14.0, w0 * 2100.0, 78.0))
+    let spin1 = euler(vv(14.0, w0 * 2100.0 + std.f32.clamp((w1 - w0) * 2100.0, 0.0, 120.0), 78.0))
+    // Far balls are drawn larger than life so the eye can follow the flight.
+    let k = 1.0 + 0.085 * std.f32.max(0.0, p0.sub(c0.eye).length() - 7.0) * smooth(0.0, 0.3, w0)
+    put(mut s, f.ball, bloodshot.Transform3D { x: spin0.x.mul(k), y: spin0.y.mul(k), z: spin0.z.mul(k), origin: p0 }
+        bloodshot.Transform3D { x: spin1.x.mul(k), y: spin1.y.mul(k), z: spin1.z.mul(k), origin: p1 }
+        bloodshot.Material3D { albedo: ONE, roughness: 0.36, clearcoat: 0.5, coat_roughness: 0.2, emission: vv(0.5, 0.5, 0.46).mul(smooth(0.35, 1.0, w0)) })
+}
+
+impl bloodshot.Painter for Film {
+    fn draw(r: Film, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        v.stack("six", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill }) { mut _v =>
+            let t = bloodshot.secs(sample.t_ns)
+            expose(r, mut stage.scene3d, t, stage.shutter_s)
+            stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+                log_contrast: 1.22, bloom_threshold: 1.2, bloom_intensity: 0.20, bloom_radius_px: 36.0, star_intensity: 0.0
+                halation_intensity: 0.05, vignette: 0.26, ca_px: 0.5, grain: 0.012
+                exposure_ev: 0.0
+            })
+        }
+    }
+}
+
+/// Linux traces deforming meshes only from the geometry bank, so each process bakes the open and
+/// close poses of the one frame it renders. `render.sh` passes the frame in SIX_FRAME.
+priv fn posed(m: bloodshot.Mesh3D, keys: [Key], batting: bool, w: (f32, f32)) -> (bloodshot.Mesh3D, Vec<bloodshot.V3>, Vec<bloodshot.V3>) {
+    let src = Posed { skin: bind(m), open: solve(pose_at(keys, w.0), batting).m.clone(), close: solve(pose_at(keys, w.1), batting).m.clone(), split_ns: 0 }
+    let open = m.clone()
+    let pos: Vec<bloodshot.V3> = []
+    let nrm: Vec<bloodshot.V3> = []
+    for i in 0..m.positions.len() {
+        let a = bloodshot.PatchSource.sample_vertex(src, i, 0)
+        let b = bloodshot.PatchSource.sample_vertex(src, i, 1)
+        open.positions[i] = a.point
+        open.normals[i] = a.normal
+        pos.push(b.point)
+        nrm.push(b.normal)
+    }
+    (move open, move pos, move nrm)
+}
+
+priv fn actor(mut g: bloodshot.Geometry3D, m: bloodshot.Mesh3D, kit: Kit, move keys: Vec<Key>, batting: bool, w: (f32, f32)) -> Actor fails { bloodshot.Error } {
+    let paint = dress(m, kit)
+    let (open, pos, nrm) = posed(m, keys, batting, w)
+    Actor { body: g.painted_shutter_mesh(move open, pos, nrm, paint)?, keys: move keys }
+}
+
+/// The umpire and the fielders never move enough to notice, so they are baked in one mesh.
+priv fn extras(body: bloodshot.Mesh3D, head: bloodshot.Mesh3D, hat: bloodshot.Mesh3D, shoe: bloodshot.Mesh3D, hand: bloodshot.Mesh3D,
+               mut paint: Vec<bloodshot.Paint3D>) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let skin = bind(body)
+    let men: [(f32, f32, f32, f32, bool); 9] = [
+        (0.55, 23.6, 180.0, 0.25, true), (-17.0, 24.0, 145.0, 0.7, false), (19.0, 21.0, 220.0, 0.7, false), (-60.0, 32.0, 110.0, 0.4, false), (58.0, 40.0, 240.0, 0.4, false)
+        (14.0, 82.0, 190.0, 0.3, false), (-24.0, 80.0, 165.0, 0.3, false), (62.0, -14.0, 290.0, 0.4, false), (-50.0, -28.0, 50.0, 0.4, false)
+    ]
+    for (x, z, yaw, crouch, official) in men {
+        let kit = if official { OFFICIAL } else { PAKISTAN }
+        let sk = solve(standing(x, z, yaw, crouch), false)
+        let base = m.positions.len()
+        let src = Posed { skin: skin.clone(), open: sk.m.clone(), close: sk.m.clone(), split_ns: 0 }
+        for i in 0..body.positions.len() {
+            let q = bloodshot.PatchSource.sample_vertex(src, i, 0)
+            m.vertex(q.point, q.normal, 0.0, 0.0)
+        }
+        for i in body.indices { m.indices.push(i + base.to_u32()) }
+        for p in dress(body, kit) { paint.push(p) }
+        m.push_mesh(head, sk.head)
+        for p in paint_head(head, kit.skin, true) { paint.push(p) }
+        m.push_mesh(hat, sk.head)
+        for p in hat.positions { paint.push(bloodshot.Paint3D { tint: if official { vv(0.02, 0.02, 0.03) } else { kit.shirt }, source: p }) }
+        for f in [sk.foot_l, sk.foot_r] {
+            m.push_mesh(shoe, f)
+            for p in shoe.positions { paint.push(bloodshot.Paint3D { tint: WHITE, source: p }) }
+        }
+        for f in [sk.cuff_l, sk.cuff_r] {
+            m.push_mesh(hand, f)
+            for p in hand.positions { paint.push(bloodshot.Paint3D { tint: kit.skin, source: p }) }
+        }
+    }
+    m
+}
+
+priv fn film(frame: u64) -> bloodshot.Scene<Film> needs { std.sys.Fs } fails { bloodshot.Error } {
+    let when = exposure(frame.to_f32() / FPS.to_f32(), 0.5 / FPS.to_f32())
+    let g = bloodshot.Geometry3D {}
+    let fine = carve(.Body, vv(-0.66, 0.05, -0.20), vv(0.66, 1.62, 0.20), 0.0062)?
+    let rough = carve(.Body, vv(-0.66, 0.05, -0.20), vv(0.66, 1.62, 0.20), 0.0125)?
+    let head = carve(.Head, vv(-0.10, -0.19, -0.13), vv(0.10, 0.15, 0.13), 0.0026)?
+    let head_far = carve(.Head, vv(-0.10, -0.19, -0.13), vv(0.10, 0.15, 0.13), 0.0060)?
+    let cap_mesh = carve(.Cap, vv(-0.12, 0.02, -0.14), vv(0.12, 0.16, 0.20), 0.0045)?
+    let shoe_mesh = carve(.Shoe, vv(-0.08, -0.10, -0.12), vv(0.08, 0.09, 0.24), 0.0042)?
+    let hand_mesh = carve(.Hand, vv(-0.07, -0.02, -0.04), vv(0.09, 0.20, 0.07), 0.0036)?
+    let head_paint = paint_head(head, INDIA.skin, true)
+    let far_paint = paint_head(head_far, PAKISTAN.skin, true)
+
+    let turf = g.image(1024u32, 1024u32, turf_map(1024))?
+    let clay = g.image(512u32, 3072u32, strip_map(512, 3072))?
+    let shirt: [u8; 3] = [48u8, 127u8, 214u8]
+    let back_map = g.image(768u32, 768u32, number_map(768, shirt))?
+    // The printed panel and the painted shirt must be the same blue.
+    let tint = bloodshot.V3.srgb(shirt[0], shirt[1], shirt[2])
+    let kit = Kit { shirt: tint, ..INDIA }
+
+    let ball_paint: Vec<bloodshot.Paint3D> = []
+    let ball_mesh = ball(mut ball_paint)
+    let extra_paint: Vec<bloodshot.Paint3D> = []
+    let extra_mesh = extras(rough, head_far, cap_mesh, shoe_mesh, hand_mesh, mut extra_paint)
+    let seats: Vec<bloodshot.MeshId> = []
+    for k in 0u64..3 {
+        let p: Vec<bloodshot.Paint3D> = []
+        let m = crowd(k, mut p)
+        seats.push(g.painted_mesh(move m, p)?)
+    }
+    let ground = bloodshot.Mesh3D {}
+    ground.push_quad([vv(-100.0, 0.0, 110.06), vv(100.0, 0.0, 110.06), vv(100.0, 0.0, -89.94), vv(-100.0, 0.0, -89.94)]
+                     bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+    let strip = bloodshot.Mesh3D {}
+    strip.push_quad([vv(-1.7, 0.0, 22.06), vv(1.7, 0.0, 22.06), vv(1.7, 0.0, -1.94), vv(-1.7, 0.0, -1.94)]
+                    bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+    let screen = bloodshot.Mesh3D {}
+    screen.push_box(vv(-9.0, 0.6, MID + 87.0), vv(9.0, 8.6, MID + 87.6), 1.0)
+
+    let back = back_panel(fine)
+    let (back_open, back_pos, back_nrm) = posed(back, kohli(), true, when)
+    let rig = Film {
+        kohli: actor(mut g, fine, kit, kohli(), true, when)?
+        back: g.shutter_mesh(move back_open, back_pos, back_nrm)?, back_map
+        rauf: actor(mut g, rough, PAKISTAN, rauf(), false, when)?
+        partner: actor(mut g, rough, kit, partner(), false, when)?
+        keeper: actor(mut g, rough, PAKISTAN, keeper(), false, when)?
+        head_k: g.painted_mesh(move head, head_paint)?
+        head_r: g.painted_mesh(move head_far, far_paint)?
+        eye: g.add(bloodshot.Mesh3D.sphere(0.0125, 2)), iris: g.add(bloodshot.Mesh3D.sphere(0.0088, 2))
+        helmet: g.add(carve(.Helmet, vv(-0.13, -0.10, -0.16), vv(0.13, 0.19, 0.21), 0.0032)?), grille: g.add(grille())
+        cap: g.add(move cap_mesh)
+        pad: g.add(carve(.Pad, vv(-0.15, -0.08, -0.14), vv(0.15, 0.65, 0.16), 0.0046)?)
+        shoe: g.add(move shoe_mesh)
+        bat: g.add(carve(.Bat, vv(-0.07, 0.24, -0.07), vv(0.07, 0.87, 0.04), 0.0032)?)
+        handle: g.add(carve(.Handle, vv(-0.03, -0.03, -0.03), vv(0.03, 0.34, 0.03), 0.0024)?)
+        glove: g.add(carve(.Glove, vv(-0.07, -0.07, -0.07), vv(0.07, 0.08, 0.11), 0.0028)?)
+        hand: g.add(move hand_mesh)
+        cuff: g.add(carve(.Cuff, vv(-0.06, -0.09, -0.06), vv(0.06, 0.03, 0.06), 0.0030)?)
+        ball: g.painted_mesh(move ball_mesh, ball_paint)?
+        wicket: g.add(wicket()), extras: g.painted_mesh(move extra_mesh, extra_paint)?
+        field: g.add(move ground), strip: g.add(move strip), stands: g.add(stands()), ribbons: g.add(ribbons()), boards: g.add(boards()), rope: g.add(rope())
+        crowd: move seats, masts: g.add(masts()), lamps: g.add(lamps()), screen: g.add(move screen), panel: g.add(bloodshot.Mesh3D.panel())
+        turf, clay, hit: contact()
+    }
+
+    let path = "target/six.wav"
+    bloodshot.write_wav_i16(path, soundtrack(END, 4.55, 2.62, 2.02))?
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Bowler")
+    seq.seek(bloodshot.ms(2500))
+    let _ = seq.beat("Stroke")
+    seq.seek(bloodshot.ms(6500))
+    let _ = seq.beat("Finish")
+    seq.seek(bloodshot.ms(8500))
+    let _ = seq.beat("Six")
+    seq.seek(bloodshot.ms(12000))
+    bloodshot.Scene<Film> {
+        title: "Six", duration_ns: bloodshot.ms(12000), rig: move rig, geometry: move g, tl: seq.compile_timeline()?
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(FPS), deep: true, ..bloodshot.CanvasSpec.hd1080p60() }
+        audio: [bloodshot.AudioClip.single(path)], cuts: [bloodshot.ms(2500), bloodshot.ms(6500), bloodshot.ms(8500)]
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let frame = match std.sys.Env.var("SIX_FRAME") {
+            .Some(s) => std.num.parse_u64(s) catch { _ => 0u64 }
+            .None => 0u64
+        }
+        try { bloodshot.run_cli(film(frame)?) } catch {
+            e => { std.sys.Stdio.eprintln("Six: ${e.detail}"); 1u8 }
+        }
+    }
+}

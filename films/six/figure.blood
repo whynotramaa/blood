@@ -1,0 +1,386 @@
+/// Bodies and kit, sculpted as distance fields and skinned to the skeleton.
+/// Kits are plain team colours: no crests, sponsors or maker's marks.
+namespace bloodshot.six
+
+@derive(Copy)
+pub enum Part { Body, Head, Helmet, Cap, Pad, Shoe, Bat, Handle, Glove, Hand, Cuff }
+
+priv fn ell(p: bloodshot.V3, c: bloodshot.V3, r: bloodshot.V3) -> f32 {
+    let q = p.sub(c)
+    let a = vv(q.x / r.x, q.y / r.y, q.z / r.z).length()
+    let b = vv(q.x / (r.x * r.x), q.y / (r.y * r.y), q.z / (r.z * r.z)).length()
+    if b < 0.0001 { -std.f32.min(r.x, std.f32.min(r.y, r.z)) } else { a * (a - 1.0) / b }
+}
+priv fn cone(p: bloodshot.V3, a: bloodshot.V3, b: bloodshot.V3, r0: f32, r1: f32) -> f32 {
+    let ab = b.sub(a)
+    let h = ui.clamp01(p.sub(a).dot(ab) / ab.dot(ab))
+    p.sub(a.add(ab.mul(h))).length() - (r0 + (r1 - r0) * h)
+}
+priv fn join(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smin_quad(a, b, k) }
+priv fn cut(a: f32, b: f32, k: f32) -> f32 { bloodshot.sdf_smax_quad(a, -b, k) }
+
+/// Folds gather where cloth is pulled: under the arm, at the waist, behind the knee.
+priv fn folds(p: bloodshot.V3) -> f32 {
+    let w = std.f32.sin(p.x * 17.0 + p.z * 9.0) * 0.9 + std.f32.sin(p.y * 11.0 - p.z * 13.0) * 0.7
+    let a = std.f32.sin(p.y * 58.0 + p.x * 26.0 + w * 2.1)
+    let b = std.f32.sin(p.y * 37.0 - p.x * 41.0 + p.z * 22.0 + w * 1.7)
+    let waist = 0.35 + 0.65 * smooth(0.22, 0.0, std.f32.abs(p.y - 1.0)) + 0.5 * smooth(0.12, 0.0, std.f32.abs(p.y - 0.52))
+    (a * std.f32.abs(a) * 0.6 + b * b * 0.5 - 0.2) * 0.0085 * waist
+}
+
+priv const ELBOW_X: f32 = SHO_X + ARM_X * UPPER
+priv const ELBOW_Y: f32 = SHO_Y + ARM_Y * UPPER
+
+priv fn body(q: bloodshot.V3) -> f32 {
+    let p = vv(std.f32.abs(q.x), q.y, q.z)
+    let d = ell(p, vv(0.0, 1.29, -0.005), vv(0.182, 0.20, 0.122))
+    d = join(d, ell(p, vv(0.0, 1.08, 0.004), vv(0.158, 0.21, 0.112)), 0.06)
+    d = join(d, cone(p, vv(0.02, 1.425, -0.012), vv(SHO_X - 0.012, SHO_Y - 0.002, 0.0), 0.060, 0.058), 0.05)
+    // The shirt hangs outside the trousers.
+    let hem = ell(p, vv(0.0, 0.94, 0.0), vv(0.186, 0.20, 0.136))
+    d = join(d, std.f32.max(hem, 0.868 - p.y), 0.035)
+    let elbow = vv(ELBOW_X, ELBOW_Y, 0.0)
+    let arm = vv(ARM_X, ARM_Y, 0.0)
+    let sho = vv(SHO_X, SHO_Y, 0.0)
+    let sleeve = cone(p, sho, elbow.sub(arm.mul(0.035)), 0.066, 0.071)
+    let run = p.sub(sho).dot(arm)
+    d = join(d, std.f32.max(sleeve, run - (UPPER - 0.035)), 0.045)
+    let legs = cone(p, vv(HIP_X, HIP_Y - 0.02, 0.0), vv(HIP_X, KNEE_Y, 0.006), 0.093, 0.072)
+    legs = join(legs, cone(p, vv(HIP_X, KNEE_Y, 0.006), vv(HIP_X, 0.12, -0.004), 0.072, 0.064), 0.02)
+    legs = join(legs, ell(p, vv(0.0, 0.93, -0.012), vv(0.166, 0.115, 0.118)), 0.05)
+    d = std.f32.min(d, legs)
+    d += folds(q)
+    let fore = cone(p, elbow, elbow.add(arm.mul(0.09)), 0.041, 0.045)
+    fore = join(fore, cone(p, elbow.add(arm.mul(0.09)), elbow.add(arm.mul(FORE)), 0.045, 0.029), 0.02)
+    fore = join(fore, cone(p, sho.add(arm.mul(0.1)), elbow, 0.05, 0.043), 0.02)
+    let neck = cone(p, vv(0.0, 1.42, -0.012), vv(0.0, 1.57, 0.008), 0.062, 0.056)
+    let collar = std.f32.max(cone(p, vv(0.0, 1.40, -0.012), vv(0.0, 1.50, 0.0), 0.10, 0.068), p.y - 1.492 + p.z * 0.35)
+    std.f32.min(join(d, collar, 0.02), std.f32.min(fore, neck))
+}
+
+priv fn head(q: bloodshot.V3) -> f32 {
+    let p = vv(std.f32.abs(q.x), q.y, q.z)
+    let d = ell(p, vv(0.0, 0.028, -0.012), vv(0.077, 0.098, 0.098))
+    d = join(d, ell(p, vv(0.0, -0.045, 0.022), vv(0.059, 0.062, 0.066)), 0.045)
+    d = join(d, ell(p, vv(0.0, -0.092, 0.058), vv(0.029, 0.022, 0.026)), 0.03)
+    d = join(d, ell(p, vv(0.040, -0.016, 0.056), vv(0.026, 0.019, 0.026)), 0.025)
+    d = join(d, cone(p, vv(0.010, 0.032, 0.082), vv(0.044, 0.030, 0.066), 0.010, 0.011), 0.018)
+    d = cut(d, ell(p, vv(0.031, 0.008, 0.098), vv(0.019, 0.011, 0.020)), 0.014)
+    d = join(d, cone(p, vv(0.0, 0.016, 0.086), vv(0.0, -0.026, 0.103), 0.007, 0.0105), 0.012)
+    d = join(d, ell(p, vv(0.010, -0.029, 0.094), vv(0.0085, 0.007, 0.010)), 0.007)
+    d = join(d, ell(p, vv(0.0, -0.051, 0.082), vv(0.024, 0.0052, 0.010)), 0.006)
+    d = join(d, ell(p, vv(0.0, -0.062, 0.081), vv(0.021, 0.0058, 0.010)), 0.006)
+    d = join(d, ell(p, vv(0.079, -0.002, -0.012), vv(0.011, 0.031, 0.018)), 0.008)
+    d = join(d, cone(p, vv(0.0, -0.06, -0.02), vv(0.0, -0.17, -0.02), 0.054, 0.056), 0.03)
+    if beard(q) > 0.5 {
+        d -= 0.0022 + 0.0011 * std.f32.sin(q.x * 900.0) * std.f32.sin(q.y * 700.0 + q.z * 800.0)
+    }
+    d
+}
+
+/// 1 inside the beard and moustache, 0 on bare skin.
+priv fn beard(p: bloodshot.V3) -> f32 {
+    let x = std.f32.abs(p.x)
+    if p.y < -0.112 || p.z < -0.012 { return 0.0 }
+    let line = -0.034 + 0.75 * std.f32.max(0.0, x - 0.044) + 0.35 * std.f32.max(0.0, 0.03 - p.z)
+    if p.y > line { return 0.0 }
+    if x < 0.021 && p.y < -0.047 && p.y > -0.068 && p.z > 0.07 { return 0.0 }
+    if x < 0.014 && p.y > -0.038 { return 0.0 }
+    1.0
+}
+
+priv fn helmet(p: bloodshot.V3) -> f32 {
+    let c = vv(0.0, 0.040, -0.008)
+    let o = ell(p, c, vv(0.108, 0.122, 0.132))
+    let d = cut(o, ell(p, c, vv(0.093, 0.108, 0.115)), 0.003)
+    d = cut(d, bloodshot.sdf_round_box(p.sub(vv(0.0, -0.085, 0.142)), vv(0.20, 0.120, 0.120), 0.02), 0.006)
+    d = cut(d, bloodshot.sdf_round_box(p.sub(vv(0.0, -0.175, 0.0)), vv(0.20, 0.10, 0.25), 0.02), 0.006)
+    // Peak, raised ridge and vents.
+    let arch = p.y - 0.047 + p.x * p.x * 2.4 + (p.z - 0.12) * 0.24
+    let peak = std.f32.max(std.f32.abs(arch) - 0.0035, ell(p, vv(0.0, 0.045, 0.085), vv(0.101, 0.05, 0.106)))
+    peak = std.f32.max(peak * 0.85, 0.095 - p.z)
+    d = join(d, peak, 0.008)
+    let ridge = std.f32.abs(o - 0.001) - 0.0035
+    ridge = std.f32.max(ridge, std.f32.max(std.f32.abs(p.x) - 0.017, 0.075 - p.y))
+    d = join(d, ridge, 0.005)
+    for i in 0u64..3 {
+        let z = -0.045 + 0.036 * i.to_f32()
+        d = cut(d, bloodshot.sdf_round_box(vv(std.f32.abs(p.x) - 0.066, p.y - 0.115, p.z - z), vv(0.02, 0.05, 0.007), 0.005), 0.003)
+    }
+    d
+}
+
+priv fn cap(p: bloodshot.V3) -> f32 {
+    let d = std.f32.max(ell(p, vv(0.0, 0.040, -0.010), vv(0.085, 0.098, 0.107)), 0.040 - p.y)
+    let arch = p.y - 0.047 + p.x * p.x * 3.0 + (p.z - 0.10) * 0.18
+    let peak = std.f32.max(std.f32.abs(arch) - 0.003, ell(p, vv(0.0, 0.045, 0.085), vv(0.080, 0.05, 0.090)))
+    join(d, std.f32.max(peak * 0.85, 0.07 - p.z), 0.006)
+}
+
+/// Origin at the ankle, +Y to the knee, +Z out of the shin.
+priv fn pad(p: bloodshot.V3) -> f32 {
+    let up = ui.clamp01((p.y + 0.04) / 0.66)
+    let wide = 0.070 + 0.018 * smooth(0.0, 0.55, up)
+    let r = vv(p.x, 0.0, p.z * 0.92).length()
+    let a = std.f32.atan2(p.x, p.z + 0.02)
+    let rib = 0.0055 * std.f32.abs(std.f32.sin(a * 4.2 + 1.5707))
+    let o = wide + 0.010 + rib
+    if p.y > 0.375 && p.y < 0.535 {
+        o = wide + 0.014 + 0.011 * std.f32.abs(std.f32.sin((p.y - 0.375) * std.f32.PI / 0.0533))
+    }
+    let d = std.f32.max(r - o, (wide - 0.012) - r) * 0.8
+    d = bloodshot.sdf_smax_quad(d, 0.012 - p.z - 0.02 * up, 0.012)
+    let top = 0.615 - p.x * p.x * 5.0
+    d = bloodshot.sdf_smax_quad(d, p.y - top, 0.014)
+    d = bloodshot.sdf_smax_quad(d, -0.045 - p.y + p.x * p.x * 3.0, 0.014)
+    for y in [0.10f32, 0.27, 0.43] {
+        let band = std.f32.max(std.f32.abs(r - wide + 0.004) - 0.0028, std.f32.abs(p.y - y) - 0.017)
+        d = std.f32.min(d, band * 0.9)
+    }
+    d
+}
+
+/// Origin at the ankle, +Z to the toe.
+priv fn shoe(p: bloodshot.V3) -> f32 {
+    let d = ell(p, vv(0.0, -0.040, 0.120), vv(0.050, 0.036, 0.095))
+    d = join(d, ell(p, vv(0.0, -0.030, -0.010), vv(0.040, 0.052, 0.070)), 0.03)
+    d = join(d, cone(p, vv(0.0, -0.01, -0.012), vv(0.0, 0.035, -0.012), 0.044, 0.047), 0.02)
+    d = join(d, cone(p, vv(0.0, 0.010, 0.02), vv(0.0, -0.028, 0.12), 0.034, 0.028), 0.02)
+    d = std.f32.max(d, -0.070 - p.y)
+    let w = 0.045 + 0.010 * smooth(0.0, 0.13, p.z)
+    let sole = bloodshot.sdf_round_box(p.sub(vv(0.0, -0.071, 0.060)), vv(w, 0.011, 0.142), 0.008)
+    std.f32.min(d, std.f32.max(sole, vv(p.x * 1.55, 0.0, p.z - 0.060).length() - 0.150))
+}
+
+/// +Y from the top of the handle to the toe, hitting face on +Z.
+priv fn bat(p: bloodshot.V3) -> f32 {
+    let w = 0.054 * smooth(0.275, 0.345, p.y) + 0.0155
+    w = std.f32.min(w, 0.054)
+    let x = std.f32.abs(p.x)
+    let swell = 0.026 + 0.017 * smooth(0.36, 0.62, p.y) - 0.022 * smooth(0.68, 0.85, p.y)
+    let back = -(0.008 + swell * std.f32.max(0.0, 1.0 - x / 0.058))
+    let d = bloodshot.sdf_smax_quad(x - w, p.z - 0.018, 0.006)
+    d = bloodshot.sdf_smax_quad(d, (back - p.z) * 0.86, 0.006)
+    d = bloodshot.sdf_smax_quad(d, p.y - 0.850 + x * x * 5.0, 0.010)
+    bloodshot.sdf_smax_quad(d, 0.262 - p.y, 0.012)
+}
+
+/// Fingers wrapped round the handle (+Y); +Z runs back to the wrist.
+priv fn glove(p: bloodshot.V3) -> f32 {
+    let d: f32 = 1.0
+    for i in 0u64..4 {
+        let y = -0.036 + 0.024 * i.to_f32()
+        let q = vv(p.x, p.y - y, p.z)
+        let r = vv(q.x, 0.0, q.z).length()
+        let a = std.f32.atan2(q.x, -q.z)
+        let roll = 0.0125 + 0.0022 * std.f32.cos(a * 6.0)
+        d = join(d, vv(r - 0.0285, q.y, 0.0).length() - roll, 0.002)
+    }
+    let palm = bloodshot.sdf_round_box(p.sub(vv(0.0, 0.0, 0.050)), vv(0.027, 0.043, 0.030), 0.016)
+    d = join(d, palm, 0.010)
+    d = join(d, cone(p, vv(0.030, 0.030, 0.035), vv(0.018, 0.052, -0.026), 0.0165, 0.0135), 0.006)
+    d = cut(d, bloodshot.sdf_cylinder(p, vv(0.0, -0.1, 0.0), vv(0.0, 0.1, 0.0), 0.0165), 0.001)
+    d
+}
+
+/// A loose bare hand. +Y continues the forearm.
+priv fn hand(q: bloodshot.V3) -> f32 {
+    let d = bloodshot.sdf_round_box(q.sub(vv(0.0, 0.048, 0.0)), vv(0.034, 0.042, 0.013), 0.012)
+    for i in 0u64..4 {
+        let x = -0.027 + 0.018 * i.to_f32()
+        let k = vv(x, 0.125 - 0.10 * x, 0.010)
+        d = join(d, cone(q, vv(x, 0.085, 0.0), k, 0.0095, 0.0085), 0.006)
+        d = join(d, cone(q, k, k.add(vv(0.0, 0.028, 0.020)), 0.0085, 0.0070), 0.004)
+    }
+    join(d, cone(q, vv(0.034, 0.030, 0.0), vv(0.055, 0.082, 0.020), 0.012, 0.0085), 0.012)
+}
+
+/// Wristband and glove cuff over the end of the forearm.
+priv fn cuff(p: bloodshot.V3) -> f32 {
+    let d = cone(p, vv(0.0, -0.075, 0.0), vv(0.0, 0.012, 0.0), 0.043, 0.037) + 0.002 * std.f32.sin(p.y * 260.0)
+    std.f32.max(std.f32.max(d, p.y - 0.018), -0.075 - p.y)
+}
+
+impl bloodshot.SdfField for Part {
+    fn dist(f: Part, p: bloodshot.V3) -> f32 {
+        match f {
+            .Body => body(p), .Head => head(p), .Helmet => helmet(p), .Cap => cap(p), .Pad => pad(p)
+            .Shoe => shoe(p), .Bat => bat(p), .Glove => glove(p), .Hand => hand(p), .Cuff => cuff(p)
+            .Handle => cone(p, vv(0.0, 0.004, 0.0), vv(0.0, 0.31, 0.0), 0.0165, 0.0165) + 0.0007 * std.f32.sin(p.y * 900.0)
+        }
+    }
+}
+
+pub fn carve(f: Part, lo: bloodshot.V3, hi: bloodshot.V3, cell: f32) -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let s = hi.sub(lo)
+    let grid = bloodshot.SdfGrid {
+        min: lo, max: hi, lipschitz: 2.2
+        nx: std.f32.ceil(s.x / cell).to_u32(), ny: std.f32.ceil(s.y / cell).to_u32(), nz: std.f32.ceil(s.z / cell).to_u32()
+    }
+    let r = bloodshot.sdf_mesh_field(f, grid)?
+    let m = r.mesh.clone()
+    bloodshot.sdf_recompute_normals(mut m, f, cell * 0.35)
+    m
+}
+
+@derive(Copy)
+pub struct Kit {
+    pub shirt: bloodshot.V3
+    pub side: bloodshot.V3
+    pub trim: bloodshot.V3
+    pub legs: bloodshot.V3
+    pub skin: bloodshot.V3
+}
+
+pub fn dress(m: bloodshot.Mesh3D, k: Kit) -> Vec<bloodshot.Paint3D> {
+    let out: Vec<bloodshot.Paint3D> = []
+    let arm = vv(ARM_X, ARM_Y, 0.0)
+    for p in m.positions {
+        let x = std.f32.abs(p.x)
+        let run = vv(x, p.y, p.z).sub(vv(SHO_X, SHO_Y, 0.0)).dot(arm)
+        let c = k.shirt
+        let rough: f32 = 0.0
+        if x > 0.20 && run > UPPER - 0.036 {
+            c = k.skin
+            rough = -0.32
+        } else if p.y > 1.462 - p.z * 0.34 && x < 0.085 {
+            c = if p.y > 1.488 - p.z * 0.34 { k.skin } else { k.trim }
+        } else if p.y < 0.868 || (p.y < 0.90 && x > 0.196) {
+            c = k.legs
+        } else if x > 0.20 && run > UPPER - 0.060 {
+            c = k.trim
+        } else if (x > 0.135 && p.y < 1.27) || (x > 0.20 && run > 0.10 && run < 0.125) {
+            c = k.side
+        } else {
+            c = k.shirt.lerp(k.side, 0.55 * smooth(1.04, 0.87, p.y))
+        }
+        out.push(bloodshot.Paint3D { tint: c, source: p, roughness_delta: rough })
+    }
+    out
+}
+
+pub fn paint_head(m: bloodshot.Mesh3D, skin: bloodshot.V3, bearded: bool) -> Vec<bloodshot.Paint3D> {
+    let out: Vec<bloodshot.Paint3D> = []
+    let ink = vv(0.012, 0.009, 0.007)
+    for p in m.positions {
+        let x = std.f32.abs(p.x)
+        let c = skin
+        let rough: f32 = 0.0
+        let brow = std.f32.abs(p.y - 0.0335 + 0.10 * std.f32.max(0.0, x - 0.034)) < 0.0052 && x > 0.011 && x < 0.053 && p.z > 0.05
+        let hair = p.y > 0.066 - 0.55 * std.f32.max(0.0, 0.02 - p.z) && !(x > 0.074 && p.y < 0.035)
+        if (bearded && beard(p) > 0.5) || brow || hair || (!bearded && beard(p) > 0.5 && p.y < -0.06) {
+            c = ink
+            rough = 0.25
+        } else if x < 0.024 && p.y < -0.044 && p.y > -0.069 && p.z > 0.075 {
+            c = vv(skin.x * 0.80, skin.y * 0.52, skin.z * 0.50)
+        } else {
+            // Blood nearer the surface on cheeks and nose; shade round the eyes.
+            let flush = smooth(0.05, 0.0, vv(x - 0.042, p.y + 0.015, p.z - 0.07).length())
+            let socket = smooth(0.026, 0.008, vv(x - 0.031, p.y - 0.006, 0.0).length())
+            c = vv(skin.x * (1.0 + 0.08 * flush - 0.35 * socket), skin.y * (1.0 - 0.08 * flush - 0.42 * socket), skin.z * (1.0 - 0.42 * socket))
+        }
+        out.push(bloodshot.Paint3D { tint: c, source: p, roughness_delta: rough })
+    }
+    out
+}
+
+/// Bone weights: four strongest per vertex.
+pub struct Skin {
+    pub pos: Vec<bloodshot.V3>
+    pub nrm: Vec<bloodshot.V3>
+    pub bone: Vec<u64>
+    pub weight: Vec<f32>
+}
+
+priv fn segment(b: u64) -> (bloodshot.V3, bloodshot.V3, f32) {
+    let s: f32 = if b == 6 || b == 7 || b == 10 || b == 11 { -1.0 } else { 1.0 }
+    let arm = vv(ARM_X * s, ARM_Y, 0.0)
+    let sho = vv(SHO_X * s, SHO_Y, 0.0)
+    let elb = sho.add(arm.mul(UPPER))
+    match b {
+        0 => (vv(-0.05, 0.92, 0.0), vv(0.05, 0.92, 0.0), 0.15)
+        1 => (vv(0.0, 1.03, 0.0), vv(0.0, 1.10, 0.0), 0.14)
+        2 => (vv(0.0, 1.20, 0.0), vv(0.0, 1.38, 0.0), 0.15)
+        3 => (vv(0.0, 1.53, 0.0), vv(0.0, 1.66, 0.0), 0.06)
+        4 | 6 => (sho.add(arm.mul(0.045)), elb.sub(arm.mul(0.02)), 0.07)
+        5 | 7 => (elb.add(arm.mul(0.02)), elb.add(arm.mul(FORE)), 0.045)
+        8 | 10 => (vv(HIP_X * s, 0.84, 0.0), vv(HIP_X * s, KNEE_Y + 0.02, 0.0), 0.09)
+        _ => (vv(HIP_X * s, KNEE_Y - 0.02, 0.0), vv(HIP_X * s, 0.08, 0.0), 0.07)
+    }
+}
+
+pub fn bind(m: bloodshot.Mesh3D) -> Skin {
+    let out = Skin { pos: m.positions.clone(), nrm: m.normals.clone(), bone: [], weight: [] }
+    for p in m.positions {
+        let w: [f32; 12] = [0.0f32; 12]
+        for b in 0..BONES {
+            // Limbs never pull on the opposite side of the body.
+            let left = b == 4 || b == 5 || b == 8 || b == 9
+            let right = b == 6 || b == 7 || b == 10 || b == 11
+            if (left && p.x < -0.02) || (right && p.x > 0.02) { continue }
+            let (a, c, r) = segment(b)
+            let d = cone(p, a, c, 0.0, 0.0) / r
+            let q = d * d + 0.02
+            w[b] = 1.0 / (q * q * q)
+        }
+        let total: f32 = 0.0
+        let start = out.weight.len()
+        for _ in 0u64..4 {
+            let best: u64 = 0
+            for b in 1..BONES { if w[b] > w[best] { best = b } }
+            out.bone.push(best)
+            out.weight.push(w[best])
+            total += w[best]
+            w[best] = -1.0
+        }
+        for i in start..start + 4 { out.weight[i] = std.f32.max(0.0, out.weight[i]) / total }
+    }
+    out
+}
+
+/// A skin with two poses, one for each end of the exposure.
+pub struct Posed {
+    pub skin: Skin
+    pub open: Vec<bloodshot.Transform3D>
+    pub close: Vec<bloodshot.Transform3D>
+    pub split_ns: u64
+}
+
+impl bloodshot.PatchSource for Posed {
+    fn sample_vertex(source: Posed, index: u64, t_ns: u64) -> bloodshot.PatchVertex {
+        let p = source.skin.pos[index]
+        let n = source.skin.nrm[index]
+        let op = vv(0.0, 0.0, 0.0)
+        let on = vv(0.0, 0.0, 0.0)
+        for i in index * 4..index * 4 + 4 {
+            let b = source.skin.bone[i]
+            let w = source.skin.weight[i]
+            let m = if t_ns <= source.split_ns { source.open[b] } else { source.close[b] }
+            op = op.add(m.point(p).mul(w))
+            on = on.add(m.vector(n).mul(w))
+        }
+        bloodshot.PatchVertex { point: op, normal: on.unit() }
+    }
+}
+
+/// Steel grille: four bars and two uprights.
+pub fn grille() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let wide = vv(0.0, 1.0, 0.0)
+    for (y, r) in [(-0.034f32, 0.121f32), (-0.060, 0.122), (-0.086, 0.119), (-0.112, 0.110)] {
+        let k: Vec<bloodshot.Sweep3D> = []
+        for i in 0u64..13 {
+            let a = rad(-84.0 + 14.0 * i.to_f32())
+            k.push(bloodshot.section3d(vv(std.f32.sin(a) * 0.106, y, 0.022 + std.f32.cos(a) * r), 0.0021, 0.0021))
+        }
+        m.sweep(k, wide, 8, 3)
+    }
+    for x in [-0.030f32, 0.030] {
+        let k: Vec<bloodshot.Sweep3D> = []
+        for (y, z) in [(-0.032f32, 0.137f32), (-0.060, 0.139), (-0.086, 0.136), (-0.113, 0.127)] {
+            k.push(bloodshot.section3d(vv(x, y, z), 0.0019, 0.0019))
+        }
+        m.sweep(k, vv(1.0, 0.0, 0.0), 8, 3)
+    }
+    m
+}

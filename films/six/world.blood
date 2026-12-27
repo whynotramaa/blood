@@ -1,0 +1,325 @@
+/// A floodlit bowl the size of the Melbourne ground, with every seat filled.
+/// Boundary boards carry light only, no advertising.
+namespace bloodshot.six
+
+@overflow(wrap)
+pub fn hash(i: u64) -> f32 {
+    let x = i.to_u32() * 747796405u32 + 2891336453u32
+    x = ((x >> ((x >> 28u32) + 4u32)) ^ x) * 277803737u32
+    x = (x >> 22u32) ^ x
+    (x >> 8u32).to_f32() / 16777216.0
+}
+priv fn grid2(x: i64, y: i64) -> f32 { hash(((x + 4096) * 9176 + (y + 4096)).to_u64()) }
+pub fn noise(x: f32, y: f32) -> f32 {
+    let fx = std.f32.floor(x)
+    let fy = std.f32.floor(y)
+    let ix = fx.to_i64()
+    let iy = fy.to_i64()
+    let u = x - fx
+    let v = y - fy
+    let a = u * u * (3.0 - 2.0 * u)
+    let b = v * v * (3.0 - 2.0 * v)
+    let p = grid2(ix, iy) + (grid2(ix + 1, iy) - grid2(ix, iy)) * a
+    let q = grid2(ix, iy + 1) + (grid2(ix + 1, iy + 1) - grid2(ix, iy + 1)) * a
+    p + (q - p) * b
+}
+
+pub const PITCH: f32 = 20.12
+pub const MID: f32 = 10.06
+
+priv fn byte(x: f32) -> u8 { (std.f32.clamp(x, 0.0, 1.0) * 255.0).to_u8() }
+
+/// Mown outfield: 24 cm texels over the whole ground.
+pub fn turf_map(n: u64) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for j in 0..n {
+        for i in 0..n {
+            let x = (i.to_f32() / n.to_f32() - 0.5) * 200.0
+            let z = (j.to_f32() / n.to_f32() - 0.5) * 200.0
+            let stripe = smooth(-0.12, 0.12, std.f32.sin(x * std.f32.PI / 5.5))
+            let v = 0.80 + 0.13 * stripe + 0.16 * (noise(x * 0.35, z * 0.35) - 0.5) + 0.22 * (hash(j * n + i) - 0.5)
+            let dry = smooth(0.55, 0.9, noise(x * 0.11 + 40.0, z * 0.11)) * 0.12
+            px.push(byte((0.225 + dry) * v)); px.push(byte(0.385 * v)); px.push(byte(0.125 * v)); px.push(255u8)
+        }
+    }
+    px
+}
+
+/// Rolled, cracked, footmarked strip, 3.4 m by 24 m, with its creases.
+pub fn strip_map(w: u64, h: u64) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for j in 0..h {
+        for i in 0..w {
+            let x = (i.to_f32() / w.to_f32() - 0.5) * 3.4
+            let z = j.to_f32() / h.to_f32() * 24.0 - 1.94
+            let v = 0.86 + 0.18 * (noise(x * 2.2, z * 0.7) - 0.5) + 0.16 * (noise(x * 31.0, z * 23.0) - 0.5) + 0.10 * (hash(j * w + i) - 0.5)
+            let warp = x + 0.10 * noise(z * 3.0, x * 3.0)
+            let crack = std.f32.abs(noise(warp * 2.6, z * 2.1) - 0.5)
+            v *= 1.0 - 0.20 * smooth(0.018, 0.0, crack)
+            let end = std.f32.min(std.f32.abs(z - 0.9), std.f32.abs(z - PITCH + 0.9))
+            v *= 1.0 - 0.24 * smooth(1.4, 0.0, end) * smooth(0.42, 0.7, noise(x * 5.0, z * 6.0))
+            let grassy = smooth(1.42, 1.62, std.f32.abs(x) + 0.12 * noise(z * 6.0, x * 9.0))
+            let r = 0.70 * v * (1.0 - grassy) + 0.21 * grassy * v
+            let g = 0.60 * v * (1.0 - grassy) + 0.36 * grassy * v
+            let b = 0.43 * v * (1.0 - grassy) + 0.12 * grassy * v
+            // Popping, bowling and return creases at both ends.
+            let line: f32 = 0.0
+            for e in [z, PITCH - z] {
+                if std.f32.abs(e - 1.22) < 0.026 && std.f32.abs(x) < 1.66 { line = 1.0 }
+                if std.f32.abs(e) < 0.026 && std.f32.abs(x) < 1.32 { line = 1.0 }
+                if std.f32.abs(std.f32.abs(x) - 1.32) < 0.026 && e < 1.22 && e > -1.3 { line = 1.0 }
+            }
+            line *= 0.60 + 0.40 * smooth(0.25, 0.55, noise(x * 26.0, z * 26.0))
+            px.push(byte(r + (0.93 - r) * line)); px.push(byte(g + (0.93 - g) * line)); px.push(byte(b + (0.90 - b) * line)); px.push(255u8)
+        }
+    }
+    px
+}
+
+/// Thick strokes for the shirt number and the name over it.
+priv fn stroke(x: f32, y: f32, s: [f32; 4]) -> f32 {
+    let dx = s[2] - s[0]
+    let dy = s[3] - s[1]
+    let h = ui.clamp01(((x - s[0]) * dx + (y - s[1]) * dy) / std.f32.max(0.0001, dx * dx + dy * dy))
+    std.f32.hypot(x - s[0] - dx * h, y - s[1] - dy * h)
+}
+priv fn oval(x: f32, y: f32, cy: f32, rx: f32, ry: f32) -> f32 {
+    let k = std.f32.hypot(x / rx, (y - cy) / ry)
+    std.f32.abs(k - 1.0) * std.f32.min(rx, ry)
+}
+/// x, y in [-1, 1], y up.
+priv fn number_ink(x: f32, y: f32) -> f32 {
+    let one = std.f32.min(stroke(x, y, [-0.40, 0.42, -0.40, -0.86]), stroke(x, y, [-0.40, 0.42, -0.60, 0.26]))
+    let eight = std.f32.min(oval(x - 0.28, y, 0.12, 0.225, 0.27), oval(x - 0.28, y, -0.51, 0.265, 0.33))
+    let d = std.f32.min(one, eight) - 0.082
+    let name: [[f32; 4]; 12] = [
+        [-0.62, 0.92, -0.53, 0.68], [-0.53, 0.68, -0.44, 0.92]
+        [-0.32, 0.92, -0.32, 0.68]
+        [-0.20, 0.68, -0.20, 0.92], [-0.20, 0.92, -0.06, 0.88], [-0.06, 0.88, -0.20, 0.80], [-0.18, 0.80, -0.05, 0.68]
+        [0.07, 0.68, 0.16, 0.92], [0.16, 0.92, 0.25, 0.68], [0.10, 0.76, 0.22, 0.76]
+        [0.36, 0.92, 0.56, 0.92], [0.46, 0.92, 0.46, 0.68]
+    ]
+    for s in name { d = std.f32.min(d, stroke(x, y, s) - 0.021) }
+    smooth(0.008, -0.008, d)
+}
+pub fn number_map(n: u64, shirt: [u8; 3]) -> Vec<u8> {
+    let px: Vec<u8> = []
+    for j in 0..n {
+        for i in 0..n {
+            let x = i.to_f32() / n.to_f32() * 2.0 - 1.0
+            let y = 1.0 - j.to_f32() / n.to_f32() * 2.0
+            let k = number_ink(x, y)
+            let ink: [f32; 3] = [0.97, 0.50, 0.12]
+            for c in 0u64..3 {
+                let s = shirt[c].to_f32() / 255.0
+                px.push(byte(s + (ink[c] - s) * k))
+            }
+            px.push(255u8)
+        }
+    }
+    px
+}
+
+/// Lifts the middle of the back off the shirt mesh as its own printed panel.
+pub fn back_panel(m: bloodshot.Mesh3D) -> bloodshot.Mesh3D {
+    let out = bloodshot.Mesh3D {}
+    let slot: Vec<u32> = []
+    for i in 0..m.positions.len() {
+        let p = m.positions[i]
+        let n = m.normals[i]
+        slot.push(out.positions.len().to_u32())
+        out.vertex(p.add(n.mul(0.0012)), n, 0.5 - p.x / 0.27, (p.y - 1.055) / 0.34)
+    }
+    for t in 0..m.indices.len() / 3 {
+        let ok = true
+        for c in 0u64..3 {
+            let v = m.indices[t * 3 + c].to_u64()
+            let p = m.positions[v]
+            if p.z > -0.03 || std.f32.abs(p.x) > 0.132 || p.y < 1.058 || p.y > 1.392 || m.normals[v].z > -0.2 { ok = false }
+        }
+        if ok { for c in 0u64..3 { out.indices.push(m.indices[t * 3 + c]) } }
+    }
+    let _ = slot
+    out
+}
+
+priv const RX: f32 = 80.0
+priv const RZ: f32 = 86.0
+pub fn rim(a: f32, out: f32, y: f32) -> bloodshot.V3 {
+    vv(std.f32.sin(a) * (RX + out), y, MID + std.f32.cos(a) * (RZ + out))
+}
+
+/// Band swept round the ground through (outward, height) points, facing inwards.
+priv fn sweep_ring(mut m: bloodshot.Mesh3D, path: [(f32, f32)], sides: u64) {
+    for k in 0..path.len - 1 {
+        let (o0, y0) = path[k]
+        let (o1, y1) = path[k + 1]
+        for i in 0..sides {
+            let a = i.to_f32() / sides.to_f32() * std.f32.TAU
+            let b = (i + 1).to_f32() / sides.to_f32() * std.f32.TAU
+            m.push_quad([rim(b, o0, y0), rim(a, o0, y0), rim(a, o1, y1), rim(b, o1, y1)]
+                        bloodshot.UV3D { u: 0.0, v: 0.0 }, bloodshot.UV3D { u: 1.0, v: 1.0 })
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Tier { out: f32, y: f32, rise: f32, tread: f32, rows: u64 }
+priv const TIERS: [Tier; 3] = [
+    Tier { out: 3.5, y: 1.7, rise: 0.40, tread: 0.86, rows: 23 }
+    Tier { out: 18.0, y: 14.6, rise: 0.58, tread: 0.84, rows: 17 }
+    Tier { out: 27.0, y: 27.5, rise: 0.66, tread: 0.82, rows: 22 }
+]
+
+pub fn stands() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for t in TIERS {
+        let n = t.rows.to_f32()
+        sweep_ring(mut m, [
+            (t.out + 6.0, t.y - 2.2), (t.out - 0.5, t.y - 1.7), (t.out - 0.5, t.y + 0.55), (t.out, t.y + 0.55), (t.out, t.y - 0.3)
+            (t.out + n * t.tread, t.y - 0.3 + n * t.rise), (t.out + n * t.tread + 0.2, t.y + 3.0 + n * t.rise)
+        ], 96)
+    }
+    // Roof: a thin cantilever over the top deck.
+    sweep_ring(mut m, [(48.0, 47.5), (30.0, 50.5), (30.0, 51.3), (49.0, 48.6)], 96)
+    m
+}
+
+/// Light ribbons on the balcony fronts and the boundary boards.
+pub fn ribbons() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for t in [TIERS[1], TIERS[2]] {
+        sweep_ring(mut m, [(t.out - 0.56, t.y - 0.55), (t.out - 0.56, t.y - 0.15)], 96)
+    }
+    m
+}
+pub fn boards() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    sweep_ring(mut m, [(-3.0, 0.08), (-2.7, 0.98)], 128)
+    m
+}
+pub fn rope() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    sweep_ring(mut m, [(-6.1, 0.0), (-6.0, 0.22), (-5.8, 0.0)], 128)
+    m
+}
+
+/// One third of the crowd, so that neighbours can jump at different times.
+pub fn crowd(part: u64, mut paint: Vec<bloodshot.Paint3D>) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let id: u64 = 0
+    for t in TIERS {
+        for r in 0..t.rows {
+            let o = t.out + (r.to_f32() + 0.5) * t.tread
+            let y = t.y + (r.to_f32() + 0.35) * t.rise
+            let seats = ((RX + RZ + 2.0 * o) * std.f32.PI / 0.72).to_u64()
+            for i in 0..seats {
+                id += 1
+                let a = (i.to_f32() + 0.3 * hash(id * 7)) / seats.to_f32() * std.f32.TAU
+                if (id * 2654435 >> 7) % 3 != part || hash(id * 11 + 3) > 0.93 { continue }
+                // Aisles, and the black sightscreen straight behind the bowler.
+                if (i * 40 / seats) != ((i + 2) * 40 / seats) { continue }
+                let p = rim(a, o, y)
+                if std.f32.abs(p.x) < 9.0 && y < 9.0 && p.z > 0.0 { continue }
+                fan(mut m, mut paint, p, a, id)
+            }
+        }
+    }
+    m
+}
+
+priv fn fan(mut m: bloodshot.Mesh3D, mut paint: Vec<bloodshot.Paint3D>, p: bloodshot.V3, a: f32, id: u64) {
+    let k = hash(id * 13 + 5)
+    let l = 0.12 + 0.34 * hash(id * 17 + 1)
+    let c = if k < 0.60 { vv(0.07, 0.17, 0.42) } else if k < 0.78 { vv(0.02, 0.27, 0.09) } else if k < 0.86 { vv(0.75, 0.75, 0.75) } else if k < 0.94 { vv(0.05, 0.05, 0.06) } else { vv(0.80, 0.28, 0.04) }
+    let skin = vv(0.30, 0.17, 0.10)
+    let side = vv(std.f32.cos(a), 0.0, -std.f32.sin(a))
+    let out = vv(std.f32.sin(a), 0.0, std.f32.cos(a))
+    let tall = 0.92 + 0.25 * hash(id * 19 + 2)
+    blob(mut m, mut paint, p.add(vv(0.0, 0.42 * tall, 0.0)), side.mul(0.23), 0.44 * tall, out.mul(0.15), c.mul(l))
+    blob(mut m, mut paint, p.add(vv(0.0, 0.98 * tall, 0.0)), side.mul(0.10), 0.14, out.mul(0.11), skin.mul(l))
+    if hash(id * 23 + 9) > 0.55 {
+        let s: f32 = if hash(id * 29) > 0.5 { 1.0 } else { -1.0 }
+        blob(mut m, mut paint, p.add(side.mul(0.24 * s)).add(vv(0.0, 1.08 * tall, 0.0)), side.mul(0.05), 0.32, out.mul(0.05), skin.mul(l))
+    }
+}
+
+priv fn blob(mut m: bloodshot.Mesh3D, mut paint: Vec<bloodshot.Paint3D>, c: bloodshot.V3, u: bloodshot.V3, h: f32, w: bloodshot.V3, tint: bloodshot.V3) {
+    let b = m.positions.len()
+    let up = vv(0.0, h, 0.0)
+    for d in [u, w, u.mul(-1.0), w.mul(-1.0), up, up.mul(-1.0)] {
+        m.vertex(c.add(d), d.unit(), 0.0, 0.0)
+        paint.push(bloodshot.Paint3D { tint, source: c })
+    }
+    for i in 0u64..4 {
+        let j = (i + 1) % 4
+        m.triangle(b + j, b + i, b + 4)
+        m.triangle(b + i, b + j, b + 5)
+    }
+}
+
+pub const TOWERS: [f32; 6] = [0.42, 1.5708, 2.72, 3.56, 4.7124, 5.86]
+pub fn tower_at(i: u64) -> bloodshot.V3 { rim(TOWERS[i], 52.0, 72.0) }
+
+pub fn masts() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for i in 0u64..6 {
+        let p = tower_at(i)
+        m.push_tube(vv(p.x, 0.0, p.z), p, bloodshot.TubeOptions { r0: 1.7, r1: 1.0, segments: 16, cap: true })
+        let f = face_frame(i, -0.6)
+        m.push_box_xform(vv(17.0, 13.0, 0.8), f, 1.0)
+    }
+    m
+}
+priv fn face_frame(i: u64, z: f32) -> bloodshot.Transform3D {
+    let p = tower_at(i)
+    let n = vv(0.0, 2.0, MID).sub(p).unit()
+    let x = vv(0.0, 1.0, 0.0).cross(n).unit()
+    bloodshot.Transform3D { x, y: n.cross(x), z: n, origin: p.add(n.mul(z)) }
+}
+/// Round lamps on each tower head: these are what the lens sees.
+pub fn lamps() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let disc = bloodshot.Mesh3D.disc(0.60, 14)
+    let turn = bloodshot.Transform3D { x: vv(1.0, 0.0, 0.0), y: vv(0.0, 0.0, 1.0), z: vv(0.0, -1.0, 0.0) }
+    for i in 0u64..6 {
+        for r in 0u64..7 {
+            for c in 0u64..10 {
+                let at = bloodshot.Transform3D { origin: vv((c.to_f32() - 4.5) * 1.62, (r.to_f32() - 3.0) * 1.72, 0.0), ..turn }
+                m.push_mesh(disc, bloodshot.Transform3D.compose(face_frame(i, 0.0), at))
+            }
+        }
+    }
+    m
+}
+
+/// Three stumps with their groove rings, and two bails.
+pub fn wicket() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    let s = bloodshot.Mesh3D.lathe([
+        bloodshot.profile3d(0.0, 0.0), bloodshot.profile3d(0.018, 0.0), bloodshot.profile3d(0.0185, 0.40), bloodshot.profile3d(0.0185, 0.655)
+        bloodshot.profile3d(0.0165, 0.660), bloodshot.profile3d(0.0185, 0.665), bloodshot.profile3d(0.0185, 0.690), bloodshot.profile3d(0.014, 0.709)
+        bloodshot.profile3d(0.0, 0.711)
+    ], 28)
+    for i in 0u64..3 { m.push_mesh(s, bloodshot.Transform3D.at(vv((i.to_f32() - 1.0) * 0.095, 0.0, 0.0))) }
+    for x in [-0.0475f32, 0.0475] {
+        m.push_tube(vv(x - 0.052, 0.716, 0.0), vv(x + 0.052, 0.716, 0.0), bloodshot.TubeOptions { r0: 0.006, r1: 0.006, segments: 12, cap: true })
+        m.push_tube(vv(x - 0.028, 0.717, 0.0), vv(x + 0.028, 0.717, 0.0), bloodshot.TubeOptions { r0: 0.0095, r1: 0.0095, segments: 14, cap: true })
+    }
+    m
+}
+
+/// White ball: a sphere with a raised, stitched seam painted green.
+pub fn ball(mut paint: Vec<bloodshot.Paint3D>) -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D.sphere(0.0362, 3)
+    for i in 0..m.positions.len() {
+        let p = m.positions[i]
+        let e = std.f32.abs(p.y)
+        let seam = smooth(0.0095, 0.0055, e)
+        m.positions[i] = p.mul(1.0 + 0.022 * seam)
+        let stitch = 0.5 + 0.5 * std.f32.sin(std.f32.atan2(p.x, p.z) * 40.0)
+        let t = vv(0.80, 0.79, 0.74).lerp(vv(0.05, 0.16, 0.08), seam * (0.45 + 0.55 * stitch))
+        paint.push(bloodshot.Paint3D { tint: t, source: p })
+    }
+    m
+}

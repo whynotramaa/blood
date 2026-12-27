@@ -1,0 +1,223 @@
+/// Skeleton, keyframes and inverse kinematics. World axes: +Z towards the bowler,
+/// +X the leg side of a right-hander, metres and seconds. Time zero is bat on ball.
+namespace bloodshot.six
+
+pub fn vv(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+pub fn rad(d: f32) -> f32 { d * std.f32.PI / 180.0 }
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let u = ui.clamp01((x - a) / (b - a))
+    u * u * (3.0 - 2.0 * u)
+}
+
+/// Angles are (yaw, lean, roll) in degrees. Yaw 0 faces +Z. Lean tips forward.
+/// For a batter `hand_l` is the top of the handle and `hand_r` the handle-to-toe direction.
+@derive(Copy)
+pub struct Pose {
+    pub hips: bloodshot.V3
+    pub hips_rot: bloodshot.V3
+    pub chest_rot: bloodshot.V3
+    pub head_rot: bloodshot.V3
+    pub foot_l: bloodshot.V3
+    pub foot_l_rot: bloodshot.V3
+    pub foot_r: bloodshot.V3
+    pub foot_r_rot: bloodshot.V3
+    pub hand_l: bloodshot.V3
+    pub hand_r: bloodshot.V3
+    pub face: bloodshot.V3
+    pub pole_l: bloodshot.V3
+    pub pole_r: bloodshot.V3
+}
+
+@derive(Copy)
+pub struct Key { pub t: f32, pub p: Pose }
+
+priv fn herm(a: bloodshot.V3, b: bloodshot.V3, c: bloodshot.V3, d: bloodshot.V3, w: [f32; 4]) -> bloodshot.V3 {
+    a.mul(w[0]).add(b.mul(w[1])).add(c.mul(w[2])).add(d.mul(w[3]))
+}
+
+/// Cubic through the keys, with tangents from the neighbouring keys.
+pub fn pose_at(keys: [Key], t: f32) -> Pose {
+    let n = keys.len
+    if t <= keys[0].t { return keys[0].p }
+    if t >= keys[n - 1].t { return keys[n - 1].p }
+    let k: u64 = 0
+    while keys[k + 1].t < t { k += 1 }
+    let i0 = if k == 0 { 0u64 } else { k - 1 }
+    let i3 = if k + 2 < n { k + 2 } else { n - 1 }
+    let a = keys[i0]
+    let b = keys[k]
+    let c = keys[k + 1]
+    let d = keys[i3]
+    let h = c.t - b.t
+    let u = (t - b.t) / h
+    let u2 = u * u
+    let u3 = u2 * u
+    let mb = if i0 == k { 0.0 } else { h / (c.t - a.t) }
+    let mc = if i3 == k + 1 { 0.0 } else { h / (d.t - b.t) }
+    let hb = (u3 - 2.0 * u2 + u) * mb
+    let hc = (u3 - u2) * mc
+    let w: [f32; 4] = [-hb, 2.0 * u3 - 3.0 * u2 + 1.0 - hc, 3.0 * u2 - 2.0 * u3 + hb, hc]
+    let p = a.p
+    let q = b.p
+    let r = c.p
+    let s = d.p
+    Pose {
+        hips: herm(p.hips, q.hips, r.hips, s.hips, w)
+        hips_rot: herm(p.hips_rot, q.hips_rot, r.hips_rot, s.hips_rot, w)
+        chest_rot: herm(p.chest_rot, q.chest_rot, r.chest_rot, s.chest_rot, w)
+        head_rot: herm(p.head_rot, q.head_rot, r.head_rot, s.head_rot, w)
+        foot_l: herm(p.foot_l, q.foot_l, r.foot_l, s.foot_l, w)
+        foot_l_rot: herm(p.foot_l_rot, q.foot_l_rot, r.foot_l_rot, s.foot_l_rot, w)
+        foot_r: herm(p.foot_r, q.foot_r, r.foot_r, s.foot_r, w)
+        foot_r_rot: herm(p.foot_r_rot, q.foot_r_rot, r.foot_r_rot, s.foot_r_rot, w)
+        hand_l: herm(p.hand_l, q.hand_l, r.hand_l, s.hand_l, w)
+        hand_r: herm(p.hand_r, q.hand_r, r.hand_r, s.hand_r, w)
+        face: herm(p.face, q.face, r.face, s.face, w)
+        pole_l: herm(p.pole_l, q.pole_l, r.pole_l, s.pole_l, w)
+        pole_r: herm(p.pole_r, q.pole_r, r.pole_r, s.pole_r, w)
+    }
+}
+
+// Rest pose: arms 44 degrees below horizontal, facing +Z.
+pub const HIP_Y: f32 = 0.93
+pub const HIP_X: f32 = 0.092
+pub const KNEE_Y: f32 = 0.50
+pub const ANKLE_Y: f32 = 0.085
+pub const SPINE_Y: f32 = 1.02
+pub const CHEST_Y: f32 = 1.16
+pub const NECK_Y: f32 = 1.49
+pub const HEAD_Y: f32 = 1.625
+pub const SHO_X: f32 = 0.178
+pub const SHO_Y: f32 = 1.415
+pub const UPPER: f32 = 0.285
+pub const FORE: f32 = 0.265
+pub const ARM_X: f32 = 0.72
+pub const ARM_Y: f32 = -0.694
+
+pub const BONES: u64 = 12
+
+/// One affine per bone, taking a rest-pose point to the world.
+pub struct Skeleton {
+    pub m: Vec<bloodshot.Transform3D>
+    pub head: bloodshot.Transform3D
+    pub foot_l: bloodshot.Transform3D
+    pub foot_r: bloodshot.Transform3D
+    pub shin_l: bloodshot.Transform3D
+    pub shin_r: bloodshot.Transform3D
+    pub bat: bloodshot.Transform3D
+    pub glove_l: bloodshot.Transform3D
+    pub glove_r: bloodshot.Transform3D
+    pub cuff_l: bloodshot.Transform3D
+    pub cuff_r: bloodshot.Transform3D
+}
+
+pub fn euler(r: bloodshot.V3) -> bloodshot.Transform3D {
+    let cy = std.f32.cos(rad(r.x))
+    let sy = std.f32.sin(rad(r.x))
+    let cp = std.f32.cos(rad(r.y))
+    let sp = std.f32.sin(rad(r.y))
+    let cr = std.f32.cos(rad(r.z))
+    let sr = std.f32.sin(rad(r.z))
+    let yaw = bloodshot.Transform3D { x: vv(cy, 0.0, -sy), y: vv(0.0, 1.0, 0.0), z: vv(sy, 0.0, cy) }
+    let lean = bloodshot.Transform3D { x: vv(1.0, 0.0, 0.0), y: vv(0.0, cp, sp), z: vv(0.0, -sp, cp) }
+    let roll = bloodshot.Transform3D { x: vv(cr, sr, 0.0), y: vv(-sr, cr, 0.0), z: vv(0.0, 0.0, 1.0) }
+    bloodshot.Transform3D.compose(yaw, bloodshot.Transform3D.compose(lean, roll))
+}
+
+/// Frame with exact +Y along `dir` and +Z as near `front` as it can be.
+pub fn frame_y(o: bloodshot.V3, dir: bloodshot.V3, front: bloodshot.V3) -> bloodshot.Transform3D {
+    let y = dir.unit()
+    let x = y.cross(front).unit()
+    bloodshot.Transform3D { x, y, z: x.cross(y), origin: o }
+}
+
+/// Rotation about a pivot: takes rest point `from` to world point `to`.
+priv fn pivot(r: bloodshot.Transform3D, from: bloodshot.V3, to: bloodshot.V3) -> bloodshot.Transform3D {
+    bloodshot.Transform3D { x: r.x, y: r.y, z: r.z, origin: to.sub(r.vector(from)) }
+}
+
+/// Shortest rotation taking unit `a` to unit `b`, applied after `r`.
+priv fn swing(r: bloodshot.Transform3D, a: bloodshot.V3, b: bloodshot.V3) -> bloodshot.Transform3D {
+    let axis = a.cross(b)
+    let c = std.f32.clamp(a.dot(b), -0.9999, 1.0)
+    let k = 1.0 / (1.0 + c)
+    bloodshot.Transform3D { x: arc(r.x, axis, c, k), y: arc(r.y, axis, c, k), z: arc(r.z, axis, c, k) }
+}
+priv fn arc(v: bloodshot.V3, axis: bloodshot.V3, c: f32, k: f32) -> bloodshot.V3 {
+    v.mul(c).add(axis.cross(v)).add(axis.mul(axis.dot(v) * k))
+}
+
+/// Middle joint of a two-bone limb. An unreachable target straightens the limb.
+priv fn bend(a: bloodshot.V3, b: bloodshot.V3, l0: f32, l1: f32, pole: bloodshot.V3) -> bloodshot.V3 {
+    let ab = b.sub(a)
+    let d = std.f32.clamp(ab.length(), 0.08, (l0 + l1) * 0.998)
+    let u = ab.unit()
+    let side = pole.sub(u.mul(pole.dot(u))).unit()
+    let along = (l0 * l0 - l1 * l1 + d * d) / (2.0 * d)
+    let h = std.f32.sqrt(std.f32.max(0.0, l0 * l0 - along * along))
+    a.add(u.mul(along)).add(side.mul(h))
+}
+
+priv fn mid(a: bloodshot.Transform3D, b: bloodshot.Transform3D) -> bloodshot.Transform3D {
+    let y = a.y.add(b.y).unit()
+    let x = y.cross(a.z.add(b.z)).unit()
+    bloodshot.Transform3D { x, y, z: x.cross(y) }
+}
+
+pub fn solve(p: Pose, batting: bool) -> Skeleton {
+    let hr = euler(p.hips_rot)
+    let cr = euler(p.chest_rot)
+    let sr = mid(hr, cr)
+    let hips = pivot(hr, vv(0.0, HIP_Y, 0.0), p.hips)
+    let spine = pivot(sr, vv(0.0, SPINE_Y, 0.0), hips.point(vv(0.0, SPINE_Y, 0.0)))
+    let chest = pivot(cr, vv(0.0, CHEST_Y, 0.0), spine.point(vv(0.0, CHEST_Y, 0.0)))
+    let head = pivot(euler(p.head_rot), vv(0.0, NECK_Y, 0.0), chest.point(vv(0.0, NECK_Y, 0.0)))
+
+    // Legs: the knee leads towards the toes.
+    let hl = hips.point(vv(HIP_X, HIP_Y - 0.02, 0.0))
+    let hrr = hips.point(vv(-HIP_X, HIP_Y - 0.02, 0.0))
+    let fl = bloodshot.Transform3D { origin: p.foot_l, ..euler(p.foot_l_rot) }
+    let fr = bloodshot.Transform3D { origin: p.foot_r, ..euler(p.foot_r_rot) }
+    let l0 = HIP_Y - 0.02 - KNEE_Y
+    let l1 = KNEE_Y - ANKLE_Y
+    let pole_kl = vv(fl.z.x, 0.15, fl.z.z)
+    let pole_kr = vv(fr.z.x, 0.15, fr.z.z)
+    let kl = bend(hl, p.foot_l, l0, l1, pole_kl)
+    let kr = bend(hrr, p.foot_r, l0, l1, pole_kr)
+    let down = vv(0.0, -1.0, 0.0)
+    let tl = pivot(swing(hr, hr.vector(down), kl.sub(hl).unit()), vv(HIP_X, HIP_Y - 0.02, 0.0), hl)
+    let tr = pivot(swing(hr, hr.vector(down), kr.sub(hrr).unit()), vv(-HIP_X, HIP_Y - 0.02, 0.0), hrr)
+    let cl = pivot(swing(tl, tl.vector(down), p.foot_l.sub(kl).unit()), vv(HIP_X, KNEE_Y, 0.0), kl)
+    let cc = pivot(swing(tr, tr.vector(down), p.foot_r.sub(kr).unit()), vv(-HIP_X, KNEE_Y, 0.0), kr)
+
+    let sl = chest.point(vv(SHO_X, SHO_Y, 0.0))
+    let sh = chest.point(vv(-SHO_X, SHO_Y, 0.0))
+    let dir = if batting { p.hand_r.unit() } else { vv(0.0, -1.0, 0.0) }
+    let face = if batting { p.face } else { vv(0.0, 0.0, 1.0) }
+    let bat = frame_y(p.hand_l, dir, face)
+    let grip_l = p.hand_l.add(dir.mul(0.07))
+    let grip_r = p.hand_l.add(dir.mul(0.18))
+    let gl = frame_y(grip_l, dir, sl.add(p.pole_l.mul(0.25)).sub(grip_l))
+    let gr = frame_y(grip_r, dir, sh.add(p.pole_r.mul(0.25)).sub(grip_r))
+    let wl = if batting { grip_l.add(gl.z.mul(0.088)) } else { p.hand_l }
+    let wr = if batting { grip_r.add(gr.z.mul(0.088)) } else { p.hand_r }
+    let el = bend(sl, wl, UPPER, FORE, p.pole_l)
+    let er = bend(sh, wr, UPPER, FORE, p.pole_r)
+    let al = vv(ARM_X, ARM_Y, 0.0)
+    let ar = vv(-ARM_X, ARM_Y, 0.0)
+    let ul = pivot(swing(cr, cr.vector(al), el.sub(sl).unit()), vv(SHO_X, SHO_Y, 0.0), sl)
+    let ur = pivot(swing(cr, cr.vector(ar), er.sub(sh).unit()), vv(-SHO_X, SHO_Y, 0.0), sh)
+    let rel = vv(SHO_X, SHO_Y, 0.0).add(al.mul(UPPER))
+    let rer = vv(-SHO_X, SHO_Y, 0.0).add(ar.mul(UPPER))
+    let ll = pivot(swing(ul, ul.vector(al), wl.sub(el).unit()), rel, el)
+    let lr = pivot(swing(ur, ur.vector(ar), wr.sub(er).unit()), rer, er)
+
+    Skeleton {
+        m: [hips, spine, chest, head, ul, ll, ur, lr, tl, cl, tr, cc]
+        head: bloodshot.Transform3D { origin: head.point(vv(0.0, HEAD_Y, 0.012)), ..head }
+        foot_l: fl, foot_r: fr
+        shin_l: frame_y(p.foot_l, kl.sub(p.foot_l), fl.z), shin_r: frame_y(p.foot_r, kr.sub(p.foot_r), fr.z)
+        bat, glove_l: gl, glove_r: gr
+        cuff_l: frame_y(wl, wl.sub(el), cr.z), cuff_r: frame_y(wr, wr.sub(er), cr.z)
+    }
+}

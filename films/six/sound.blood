@@ -1,0 +1,72 @@
+/// All sound is synthesized: the ground's breath, the run-up, the crack, the roar.
+namespace bloodshot.six
+
+priv const RATE: f32 = 48000.0
+
+/// `crack_s`, `bounce_s` and `release_s` are film times.
+@overflow(wrap)
+pub fn soundtrack(seconds: f32, crack_s: f32, bounce_s: f32, release_s: f32) -> audio.Buffer {
+    let n = (seconds * RATE).to_u64()
+    let buf = audio.Buffer.silent(48000u32, n)
+    let seed: u32 = 77031
+    let lp: [f32; 8] = [0.0f32; 8]
+    let phase: f32 = 0.0
+    let sub: f32 = 0.0
+    for i in 0..n {
+        let t = i.to_f32() / RATE
+        // The crowd drops away for the slow motion and comes back all at once.
+        let hush = 1.0 - 0.82 * smooth(1.6, 2.7, t) * (1.0 - smooth(crack_s + 0.25, crack_s + 1.9, t))
+        let roar = smooth(crack_s + 0.35, crack_s + 2.6, t)
+        let swell = 1.0 + 0.30 * std.f32.sin(t * 1.9) * (1.0 - roar) + 0.14 * std.f32.sin(t * 7.3 + std.f32.sin(t * 2.1) * 2.0) * roar
+        let level = (0.10 * hush + 0.42 * roar) * swell
+        phase += std.f32.TAU * (43.0 + 5.0 * smooth(1.0, crack_s, t)) / RATE
+        let drone = std.f32.sin(phase) * 0.6 + std.f32.sin(phase * 1.5 + 0.4) * 0.22 + std.f32.sin(phase * 2.0) * 0.14
+        let tension = 0.17 * smooth(0.0, 2.4, t) * (1.0 - smooth(crack_s - 0.12, crack_s - 0.01, t))
+        let h = t - crack_s
+        let boom: f32 = 0.0
+        if h > 0.0 {
+            sub += std.f32.TAU * (38.0 + 75.0 * std.f32.exp(-h * 16.0)) / RATE
+            boom = std.f32.sin(sub) * std.f32.exp(-h * 2.1) * 0.62
+        }
+        // Slow heartbeat under the ramp.
+        let beat: f32 = 0.0
+        for b in [2.62f32, 2.86, 3.52, 3.76] {
+            let d = t - b
+            if d > 0.0 && d < 0.4 { beat += std.f32.sin(std.f32.TAU * 52.0 * d) * std.f32.exp(-d * 17.0) * 0.34 }
+        }
+        let steps: f32 = 0.0
+        for b in [0.42f32, 0.98, 1.46, 1.92] {
+            let d = t - b
+            if d > 0.0 && d < 0.2 { steps += std.f32.sin(std.f32.TAU * 74.0 * d) * std.f32.exp(-d * 34.0) * 0.20 }
+        }
+        for c in 0u64..2 {
+            seed = seed * 1664525u32 + 1013904223u32
+            let w = (seed >> 8u32).to_f32() / 8388608.0 - 1.0
+            let k = c * 4
+            lp[k] += (w - lp[k]) * 0.13
+            lp[k + 1] += (lp[k] - lp[k + 1]) * 0.028
+            lp[k + 2] += (lp[k] - lp[k + 1] - lp[k + 2]) * (0.10 + 0.10 * roar)
+            lp[k + 3] += (w - lp[k + 3]) * 0.45
+            let voice = lp[k + 2] * 3.2
+            let side: f32 = if c == 0 { -1.0 } else { 1.0 }
+            // Willow: a hard click, two short wooden modes, and the slap off the far stand.
+            let bat: f32 = 0.0
+            if h > 0.0 && h < 0.5 {
+                bat = w * std.f32.exp(-h * 520.0) * 0.85 + lp[k + 3] * std.f32.exp(-h * 95.0) * 0.55
+                bat += std.f32.sin(std.f32.TAU * 1180.0 * h) * std.f32.exp(-h * 85.0) * 0.42 + std.f32.sin(std.f32.TAU * 455.0 * h) * std.f32.exp(-h * 42.0) * 0.52
+            }
+            let e = h - 0.31 - 0.02 * side
+            if e > 0.0 && e < 0.5 { bat += lp[k] * std.f32.exp(-e * 26.0) * 0.32 }
+            let bd = t - bounce_s
+            let thud = if bd > 0.0 && bd < 0.3 { lp[k] * std.f32.exp(-bd * 60.0) * 0.9 + std.f32.sin(std.f32.TAU * 120.0 * bd) * std.f32.exp(-bd * 30.0) * 0.2 } else { 0.0 }
+            let arm = lp[k] * 0.16 * std.f32.exp(-std.f32.abs(t - release_s) * 11.0)
+            // Ball past the lens in the third shot, swung across the stereo field.
+            let fly = t - 6.98
+            let whoosh = lp[k] * 0.85 * std.f32.exp(-fly * fly * 42.0) * (1.0 + side * 0.5 * smooth(-0.2, 0.25, fly))
+            let x = voice * level + drone * tension + boom + beat + steps + bat + thud + arm + whoosh
+            let edge = smooth(0.0, 0.25, t) * (1.0 - smooth(seconds - 0.7, seconds - 0.02, t))
+            buf.samples[i * 2 + c] = std.f32.tanh(x * 1.05) * 0.80 * edge
+        }
+    }
+    buf
+}
