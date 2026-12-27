@@ -17,6 +17,26 @@ This installs the pinned version into `~/.blood` with a checksum check and links
 
 If the source would help, clone `https://github.com/anomalyco/blood` outside this repository. `std/`, `pkg/*/README.md` and `bench/everyday/` are the best things to read.
 
+## Bloodshot (film studio)
+
+[Bloodshot](https://github.com/anomalyco/bloodshot) makes films in Blood. To install it on Ubuntu 24.04 x86-64, as root:
+
+```sh
+bash .claude/skills/blood-field-notes/scripts/setup-bloodshot.sh /usr/local/bin
+```
+
+This installs the `bloodshot` CLI (viewer and updates only), a source checkout in `~/anomalyco/bloodshot` (set `BLOODSHOT_DIR` to move it) and the libraries it needs. Films are built from the checkout:
+
+```sh
+export BLOOD_CC=clang-20 PATH="$HOME/.local/opt/ffmpeg-8.1/bin:$PATH"
+./scripts/bloodshot verify copper_relay
+./scripts/bloodshot render copper_relay target/relay.mp4
+```
+
+- Read `skills/bloodshot/SKILL.md` in the checkout before writing a film. Its links only work from there.
+- Bloodshot needs Blood 0.0.23 and keeps its own copy in `.toolchain/`. Elsewhere `blood` stays at the version pinned above; inside the checkout it downloads and runs 0.0.23, because `workspace.blood` pins it. Build films with `./scripts/bloodshot`, which also sets up the native libraries.
+- With no GPU, `copper_relay` (150 frames, 1080p) rendered at about 2.8 frames a second on 4 cores.
+
 ## The loop
 
 ```
